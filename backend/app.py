@@ -28,6 +28,7 @@ from question_agent import AgentRequest, settings as question_agent_settings
 from native_text import extract_lines
 from vector_regions import extract_regions
 from planproof_feedback.images import MAX_SOURCE_PIXELS
+from scene_edits import SceneEdit
 
 
 app = FastAPI(title="PlanProof MVP")
@@ -68,6 +69,8 @@ class Page:
     raster_sha256: str
     text_lines: tuple = ()
     vector_regions: tuple = ()
+    pdf_bytes: bytes = b""
+    page_index: int = 0
 
 
 class AnalyzeRequest(BaseModel):
@@ -135,7 +138,7 @@ def register_page(pdf_bytes: bytes, page_number: int) -> DocumentPage:
             rendered = Page(
                 image.tobytes("png"), labels, image.width, image.height,
                 sha256(pdf_bytes).hexdigest(), sha256(image.samples).hexdigest(),
-                text_lines, vector_regions,
+                text_lines, vector_regions, pdf_bytes, page_number - 1,
             )
     except (RuntimeError, ValueError, ZeroDivisionError) as exc:
         raise HTTPException(422, "The selected PDF page could not be read.") from exc
@@ -358,6 +361,39 @@ def reason_about_drawing(document_id: str, request: QuestionRequest):
         citation["page_index"] = number - 1
     return {**result, "source": frame_for(document_id, number, page),
             "image_url": f"/api/documents/{document_id}/image"}
+
+
+@app.get('/api/v1/documents/{document_id}/scene')
+def read_drawing_scene(document_id: str):
+    from agent_profile import SCENE, active_profile
+    if active_profile()!=SCENE:
+        raise HTTPException(404,'Scene profile is not enabled.')
+    from scene_agent import stored_scene
+    _,page=get_page(document_id)
+    _,scene=stored_scene(page)
+    if scene is None:
+        raise HTTPException(404,'No scene has been extracted for this source and reader configuration.')
+    return scene.model_dump()
+
+
+@app.patch('/api/v1/documents/{document_id}/scene')
+def correct_drawing_scene(document_id: str, edit: SceneEdit):
+    from agent_profile import SCENE, active_profile
+    if active_profile()!=SCENE:
+        raise HTTPException(404,'Scene profile is not enabled.')
+    from scene_agent import stored_scene
+    from scene_edits import correct
+    from scene_store import RevisionConflict
+    _,page=get_page(document_id)
+    store,scene=stored_scene(page)
+    if scene is None:
+        raise HTTPException(404,'Extract the drawing scene before correcting it.')
+    try:
+        return correct(store,scene,edit).model_dump()
+    except RevisionConflict as exc:
+        raise HTTPException(409,'The scene changed; reload it before applying corrections.') from exc
+    except ValueError as exc:
+        raise HTTPException(422,'The correction contains invalid source geometry or references.') from exc
 
 
 def run_door_count(

@@ -50,6 +50,11 @@ def specialist_service():
 
 
 def ask(document_id, page, request, *, observer=None):
+    from agent_profile import SCENE, active_profile
+    if active_profile() == SCENE and request.mode == "auto":
+        from scene_agent import answer_scene
+        return answer_scene(page, request, observer=observer)
+
     from question_agent import AgentBudget, DrawingAgent, GeminiTransport, settings
 
     if not request.allow_gemini:
