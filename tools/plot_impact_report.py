@@ -4,14 +4,13 @@ import argparse
 import base64
 from itertools import accumulate
 import json
+from math import ceil
 from pathlib import Path
 
 
 VIEWS = {
     "correct": ("Correct answers across 50 questions", "Correct answers accumulated", "Planproof-Correct-Answers-Line"),
-    "accuracy": ("Running accuracy across 50 questions", "Correct answers so far (%)", "Planproof-Accuracy-Line"),
-    "time": ("Average response time across the question set", "Mean elapsed time so far (seconds)", "Planproof-Time-Line"),
-    "usage": ("Reported Gemini token usage", "Reported Gemini tokens accumulated (millions)", "Planproof-Usage-Line"),
+    "time": ("Average response time across the question set", "Mean elapsed time (seconds)", "Planproof-Time-Line"),
 }
 COLORS = {"direct": "#26495b", "product": "#25836c"}
 LABELS = {"direct": "Gemini Carbon alone", "product": "Planproof"}
@@ -25,14 +24,16 @@ def series(data):
     for key in ("direct", "product"):
         correct = list(accumulate(int(row[key]["score"]["correct"]) for row in rows))
         elapsed = list(accumulate(row[key]["seconds"] for row in rows))
-        tokens = list(accumulate(row[key]["usage"]["total_token_count"] for row in rows))
-        if correct[-1] != data[key]["correct"] or tokens[-1] != data[key]["usage"]["total_token_count"]:
+        if correct[-1] != data[key]["correct"]:
             raise ValueError("Line endpoints disagree with audited totals")
         result["correct"][key] = correct
-        result["accuracy"][key] = [value / index * 100 for index, value in enumerate(correct, 1)]
         result["time"][key] = [value / index for index, value in enumerate(elapsed, 1)]
-        result["usage"][key] = [value / 1_000_000 for value in tokens]
     return result
+
+
+def correct_limits(lines):
+    """Fit every observed point, preserve zero and leave a little label headroom."""
+    return 0, max(1, ceil(max(max(values) for values in lines["correct"].values()) * 1.05))
 
 
 def plot(data, output):
@@ -59,25 +60,18 @@ def plot(data, output):
         ax.set_xlim(0, count + (16 if compact else 12))
         ax.set_xticks([0, 10, 20, 30, 40, 50] if count == 50 else x)
         if key == "correct":
-            ax.set_ylim(0, count)
+            ax.set_ylim(*correct_limits(lines))
             ax.yaxis.set_major_locator(MaxNLocator(integer=True))
-        elif key == "accuracy":
-            ax.set_ylim(0, 105)
-            ax.set_yticks([0, 20, 40, 60, 80, 100])
-        elif key == "time":
-            ax.set_ylim(0, max(max(v) for v in lines[key].values()) * 1.2)
         else:
-            ax.set_ylim(0, max(max(v) for v in lines[key].values()) * 1.18)
+            ax.set_ylim(0, max(max(v) for v in lines[key].values()) * 1.2)
         for model in ("direct", "product"):
             values = lines[key][model]
-            xx, yy = ([0, *x], [0, *values]) if key in {"correct", "usage"} else (x, values)
+            xx, yy = ([0, *x], [0, *values]) if key == "correct" else (x, values)
             ax.plot(xx, yy, color=COLORS[model], linewidth=2.5 if compact else 3,
                     solid_capstyle="round", label=LABELS[model])
             ax.scatter([count], [values[-1]], s=38 if compact else 65, color=COLORS[model],
                        edgecolors="white", linewidths=1.5, zorder=3)
-            value = (f"{values[-1]:.0f}/{count} · {data[model]['accuracy']:.0%}" if key == "correct"
-                     else f"{values[-1]:.0f}%" if key == "accuracy"
-                     else f"{values[-1]:.1f}s" if key == "time" else f"{values[-1]:.3f}M")
+            value = f"{data[model]['accuracy']:.0%}" if key == "correct" else f"{values[-1]:.1f}s"
             text = ("Planproof" if model == "product" else "Gemini alone") + "\n" + value
             ax.annotate(text, (count, values[-1]), xytext=(12, 0), textcoords="offset points",
                         color=COLORS[model], fontsize=9 if compact else 12, fontweight="bold", va="center")
@@ -85,10 +79,8 @@ def plot(data, output):
         ax.set_ylabel(VIEWS[key][1], labelpad=14, color="#60716a", fontsize=10 if compact else 12)
 
     notes = {
-        "correct": "All 12 gains were cases where direct Gemini returned no answer. All 27 previously correct answers are retained.",
-        "accuracy": "Running percentage uses every attempted question so far; failures and abstentions count as incorrect.",
+        "correct": "All 12 gains were previous non-answers. Endpoint percentages show final accuracy on the full question set.",
         "time": "All attempts included. On the 29 pairs where both answered, medians were 36.1s and 37.4s respectively.",
-        "usage": "Not monetary cost: 20 direct failures lack returned usage. Cached tokens are included; Nemotron and GPU costs are additional.",
     }
     for key, (title, _, name) in VIEWS.items():
         fig, ax = plt.subplots(figsize=(16, 9))
@@ -106,18 +98,17 @@ def plot(data, output):
             fig.savefig(output / (name + "." + extension), dpi=200, facecolor=fig.get_facecolor())
         plt.close(fig)
 
-    fig, axes = plt.subplots(1, 3, figsize=(18, 8.7))
+    fig, axes = plt.subplots(1, 2, figsize=(18, 8.7))
     fig.patch.set_facecolor("#f8f9f5")
-    fig.subplots_adjust(left=.06, right=.97, top=.72, bottom=.27, wspace=.38)
+    fig.subplots_adjust(left=.06, right=.97, top=.72, bottom=.27, wspace=.25)
     fig.text(.06, .93, "PLANPROOF / SAME 50 DRAWING QUESTIONS", fontsize=12, color="#557467", weight="bold")
     fig.text(.06, .84, "12 more correct answers. Every attempt included.", fontsize=28, color="#19342a", weight="bold")
-    for ax, key, title in zip(axes, ("correct", "time", "usage"),
-                              ("Accuracy", "Response time", "Token usage · not cost")):
+    for ax, key, title in zip(axes, ("correct", "time"), ("Accuracy", "Response-time efficiency")):
         chart(ax, key, compact=True)
         ax.set_title(title, loc="left", pad=18, fontsize=15, weight="bold", color="#19342a")
-    fig.text(.06, .15, "27/50 → 39/50 correct. All 12 gains were previous non-answers; no previously correct answers lost.", fontsize=12, color="#405d50")
+    fig.text(.06, .15, "54% → 78% accuracy. All 12 gains were previous non-answers; no previously correct answers lost.", fontsize=12, color="#405d50")
     fig.text(.06, .105, "Historical comparison: different settings, retries and provider conditions. On 29 both-answered pairs, median latency was similar (36.1s → 37.4s).", fontsize=10, color="#68786f")
-    fig.text(.06, .065, "Fixed case order, not a learning curve. Token totals have missing failed-request usage; no verified monetary-cost reduction. Timing excludes upload/rendering.", fontsize=10, color="#68786f")
+    fig.text(.06, .065, "Fixed case order, not a learning curve. All attempts included. Timing excludes upload/rendering. Endpoint labels show final accuracy.", fontsize=10, color="#68786f")
     for extension in ("png", "svg", "pdf"):
         fig.savefig(output / ("Planproof-Benchmark-Lines." + extension), dpi=200, facecolor=fig.get_facecolor())
     plt.close(fig)
@@ -128,6 +119,7 @@ def plot(data, output):
     payload = json.dumps({"images": embedded, "views": VIEWS}).replace("<", "\\u003c")
     (output / "Planproof-Line-Graphs.html").write_text(html.replace("__LINE_DATA__", payload), encoding="utf-8")
     return {"graphs": len(VIEWS), "series_points_per_graph": count, "smoothing": False,
+            "correct_axis_limits": correct_limits(lines),
             "correct_endpoints": {m: lines["correct"][m][-1] for m in ("direct", "product")}}
 
 

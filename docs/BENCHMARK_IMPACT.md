@@ -51,10 +51,17 @@ Install Matplotlib into an isolated plotting environment, then run:
 python tools/plot_impact_report.py .artifacts/impact/metrics.json --out .artifacts/impact
 ```
 
-The offline `Planproof-Line-Graphs.html` has four views: accumulated correct answers,
-running accuracy, running mean response time, and accumulated reported Gemini
-tokens. Each exports PNG, editable SVG and PDF; a three-panel combined figure is
-also produced. Lines join actual retained observations without smoothing. The
-x-axis is the frozen case order, not a calendar or training trajectory. The token
-view is explicitly not a monetary-cost graph. Missing failed-call usage stays
-disclosed; zeros are never described as free execution.
+The offline `Planproof-Line-Graphs.html` presents only accuracy and response-time
+efficiency, as requested. Each exports PNG, editable SVG and PDF; a two-panel
+combined figure is also produced. The accuracy plot keeps cumulative correct
+counts, with final percentages only on its endpoint labels. Its vertical scale
+fits all observations with 5% headroom and retains zero (0–41 for this comparison).
+This makes the difference clearer without cropping early results or changing data.
+The response-time axis reads “Mean elapsed time (seconds)”; the line remains a
+running mean over the fixed case order.
+
+Lines join retained observations without smoothing. The x-axis is the frozen
+case order, not a calendar or training trajectory. Cost and token usage are omitted
+from the presentation. Original usage data remains in the private audit JSON;
+no monetary-efficiency claim is made. Earlier token and running-percentage plots
+are archived separately and are not linked from the updated viewer.

@@ -7,7 +7,7 @@ import json
 import pytest
 
 from build_impact_report import compare, usage, write_report
-from plot_impact_report import series
+from plot_impact_report import VIEWS, correct_limits, series
 
 
 def write(path, data):
@@ -125,7 +125,7 @@ def test_output_cannot_break_out_of_json_script(trials, tmp_path):
     assert "\\u003c/script>" in html
 
 
-def test_line_series_keep_failures_in_running_accuracy_and_time(trials):
+def test_line_series_keep_failures_in_accumulated_correct_and_time(trials):
     data = compare(*trials, expected_cases=1)
     second = deepcopy(data["cases"][0])
     second["case"] = 2
@@ -137,9 +137,15 @@ def test_line_series_keep_failures_in_running_accuracy_and_time(trials):
         data[key]["usage"]["total_token_count"] *= 2
     result = series(data)
     assert result["correct"] == {"direct": [1, 1], "product": [1, 2]}
-    assert result["accuracy"]["direct"] == [100, 50]
     assert result["time"]["direct"] == [2, 3]
-    assert result["usage"]["direct"] == [9 / 1_000_000, 18 / 1_000_000]
+    assert set(result) == set(VIEWS) == {"correct", "time"}
+
+
+def test_tighter_axis_preserves_zero_and_every_observation():
+    limits = correct_limits({"correct": {"direct": [0, 27], "product": [0, 39]}})
+    assert limits == (0, 41)
+    assert limits[0] <= 0 and limits[1] > 39
+    assert "so far" not in VIEWS["time"][1]
 
 
 def test_graph_cannot_silently_use_reordered_cases(trials):

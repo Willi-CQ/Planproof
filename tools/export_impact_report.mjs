@@ -53,7 +53,8 @@ try {
     lines.on('pageerror',error=>errors.push(String(error)));
     await lines.route('**/*',route=>{requests.push(route.request().url());return route.abort();});
     await lines.setContent(await fs.readFile(linePath,'utf8'));
-    for(const key of ['correct','accuracy','time','usage']){
+    if(await lines.locator('[role="tab"]').count()!==2)throw new Error('Expected only accuracy and efficiency tabs');
+    for(const key of ['correct','time']){
       await lines.locator(`[data-view="${key}"]`).click();
       await lines.locator('#graph').evaluate(img=>img.decode());
       if(await lines.locator(`[data-view="${key}"]`).getAttribute('aria-selected')!=='true')throw new Error('Line graph tab failed');
@@ -66,7 +67,7 @@ try {
     await lines.close();
   }
   if(errors.length||requests.length)throw new Error(JSON.stringify({errors,requests}));
-  const receipt = {cases: metrics.cases.length, allCasesSelectable: true, conditionalTimingChecked: true, lineTabsChecked:linesExist?4:0,
+  const receipt = {cases: metrics.cases.length, allCasesSelectable: true, conditionalTimingChecked: true, lineTabsChecked:linesExist?2:0,
     mobileWidth:390, mobileOverflow:false, slideBounds:bounds, pdfPages:pages, errors, externalRequests:requests};
   await fs.writeFile(path.join(output, 'browser-verification.json'), JSON.stringify(receipt, null, 2));
   console.log(JSON.stringify(receipt));
