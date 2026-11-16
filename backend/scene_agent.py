@@ -8,7 +8,7 @@ import threading
 import time
 from uuid import uuid4
 
-from scene_budget import BudgetExceeded, SpendLedger
+from scene_budget import BudgetExceeded, SpendLedger, usage_upper_bound
 from scene_planner import explicit_assumptions, hosted_plan, known_form
 from scene_query import MissingEvidence, execute
 from scene_readers import build_scene, digest, recipe, scene_key
@@ -83,12 +83,12 @@ class HostedCompiler:
                 system_instruction=instruction, temperature=0, max_output_tokens=4096, response_mime_type='application/json'))
         # Retain a conservative charge if usage/billing cannot be established.
         usage = result.usage_metadata
-        if usage:
-            actual = (float(usage.prompt_token_count or 0) * self.pricing['input_eur_per_million']
-                      + float((usage.candidates_token_count or 0)+(getattr(usage,'thoughts_token_count',0) or 0)) * self.pricing['output_eur_per_million']) / 1e6
+        actual=usage_upper_bound(usage,self.pricing)
+        if actual is not None:
             self.ledger.settle(token, actual)
             charge.update(eur_upper_bound=actual,state='usage_estimate',input_tokens=usage.prompt_token_count or 0,
-                          output_tokens=(usage.candidates_token_count or 0)+(getattr(usage,'thoughts_token_count',0) or 0))
+                          output_tokens=max((usage.candidates_token_count or 0)+(getattr(usage,'thoughts_token_count',0) or 0),
+                                            (getattr(usage,'total_token_count',0) or 0)-(usage.prompt_token_count or 0)))
         return json.loads(result.text)
 
     def inspect(self, category, png, tile):

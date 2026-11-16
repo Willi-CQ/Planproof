@@ -31,13 +31,40 @@ def correct(store,scene,edit):
         obj.reader='user-correction'
         obj.confidence=None
         obj.attributes['correction_note']=edit.note
+        obj.attributes.pop('evidence_invalidated',None)
         obj.evidence_ids=list(dict.fromkeys([*obj.evidence_ids,'page']))
         upsert.append(obj)
     changed={o.id for o in upsert}|set(edit.remove_ids)
     revised.objects=[o for o in revised.objects if o.id not in changed]+upsert
+    # A corrected source anchor cannot leave a dependent measurement/label or
+    # containment assertion looking current. Require explicit repair of derived
+    # facts instead of silently reusing their old quantities.
+    invalidated=set()
+    while True:
+        previous=len(invalidated)
+        for obj in revised.objects:
+            if obj.id in changed:
+                continue
+            if set(obj.evidence_ids)&(changed|invalidated):
+                obj.attributes['evidence_invalidated']=True
+                obj.quantities={}
+                invalidated.add(obj.id)
+            if obj.parent in changed|invalidated:
+                obj.parent=None
+                obj.attributes['membership_unresolved']=True
+                invalidated.add(obj.id)
+        if len(invalidated)==previous:
+            break
+    affected={o.category for o in revised.objects if o.id in invalidated}
+    for coverage in revised.coverage:
+        if coverage.category in affected:
+            coverage.status='partial'
+            coverage.reason='A source correction invalidated dependent facts; repair them before an aggregate answer'
     # Deletions cannot silently re-parent children or erase evidence dependencies.
     revised=DrawingScene.model_validate(revised.model_dump())
     reviewed=set(edit.confirm_complete_categories)
+    if reviewed&affected:
+        raise ValueError('Repair dependent facts before confirming their category complete')
     revised.coverage=[c for c in revised.coverage if c.category not in reviewed]+[
         Coverage(category=c,status='searched',reader='user-correction',reason=edit.note) for c in sorted(reviewed)]
     return store.save(revised,expected_revision=edit.expected_revision)

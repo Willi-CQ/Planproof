@@ -25,3 +25,27 @@ def test_furniture_and_room_classes_are_not_conflated():
     assert classify({'Space','Bath','Shower'})=='bathroom'
     assert classify({'TextLabel','Window'})=='window'  # only polygons are eligible
     assert classify({'Floor'}) is None
+
+
+def test_export_parity_requires_distinct_reference_boxes():
+    import importlib.util
+    from pathlib import Path
+    import sys
+    import numpy as np
+    sys.path.insert(0,str(Path(__file__).parent))
+    spec=importlib.util.spec_from_file_location('scene_export_tested',Path(__file__).with_name('scene_export.py'))
+    module=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    left=np.array([[0,0,10,10],[0,0,10,10]])
+    right=np.array([[0,0,10,10],[20,20,30,30]])
+    assert not module.boxes_match(left,right)
+    assert module.boxes_match(right,right[::-1])
+
+
+def test_resume_never_resets_original_time_allowance():
+    from tools.resume_scene_training import remaining_seconds
+    assert remaining_seconds(900,750,683.043)==150
+    assert remaining_seconds(900,925,683.043)==0
+    for values in [(900,600,683.043),(float('inf'),0,0),(900,float('nan'),0),(4501,0,0)]:
+        with pytest.raises(ValueError):
+            remaining_seconds(*values)

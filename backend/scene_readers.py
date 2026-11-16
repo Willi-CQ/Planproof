@@ -94,7 +94,8 @@ def build_scene(page, page_index, config, model_specs=(), detector=None, structu
 
 def native(page, scene):
     spans = []
-    for line in visible_lines(page):
+    visible=visible_lines(page)
+    for line in visible:
         box = [v * (page.width if i % 2 == 0 else page.height) / 1000 for i, v in enumerate(line["bbox"])]
         fact = Fact(id=object_id("pdf-text", "text", box, line["text"]), category="text", bbox=box,
                     label=line["text"], method="printed", reader="native-pdf")
@@ -104,7 +105,7 @@ def native(page, scene):
     if spans:
         scene.coverage.append(Coverage(category="text", status="partial", reader="native-pdf", reason="Visible PDF text layer only; text embedded in raster images may be absent"))
     try:
-        for cell in tables(page):
+        for cell in tables(page,visible):
             quantity={}
             area=AREA.fullmatch(cell['label'].strip())
             if area:

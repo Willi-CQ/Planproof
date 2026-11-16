@@ -61,6 +61,8 @@ def selected(scene, selection):
         raise MissingEvidence("The requested scope is not recorded on this drawing")
     if not set(selection.ids) <= by_id.keys():
         raise MissingEvidence("Unknown object IDs")
+    if any(by_id[oid].category != selection.category for oid in selection.ids):
+        raise MissingEvidence('Selected object IDs do not match the requested category')
     if selection.outdoor is not None and any(o.category==selection.category and 'outdoor' not in o.attributes for o in scene.objects):
         raise MissingEvidence('Indoor/outdoor membership is incomplete')
     for relation in ('adjacent_to','opens_to'):
@@ -83,6 +85,8 @@ def selected(scene, selection):
               and (selection.within is None or within(o))
               and (selection.outdoor is None or o.attributes.get("outdoor") is selection.outdoor)]
     result=[o for o in result if all(getattr(selection,r) is None or getattr(selection,r) in o.relations.get(r,[]) for r in ('adjacent_to','opens_to'))]
+    if any(o.attributes.get('evidence_invalidated') for o in result):
+        raise MissingEvidence('Source corrections require repair of dependent facts')
     if selection.normalized_bbox:
         box=selection.normalized_bbox
         if not 0<=box[0]<box[2]<=1000 or not 0<=box[1]<box[3]<=1000:
@@ -152,6 +156,11 @@ def execute(scene, plan, user_assumptions=None, user_assumption_units=None):
     if plan.assumptions != (user_assumptions or {}) or plan.assumption_units != (user_assumption_units or {}):
         raise MissingEvidence("Assumptions must be explicitly supplied by the user")
     values, units, ids, methods, steps = {}, {}, set(), set(), []
+    def complete_filters(selection):
+        candidates=[o for o in scene.objects if o.category==selection.category and (not selection.ids or o.id in selection.ids)]
+        for field in ('label','number'):
+            if getattr(selection,field) is not None and any(not getattr(o,field) for o in candidates):
+                raise MissingEvidence('The requested attribute has not been established for every candidate: '+field)
     for name, query in plan.queries.items():
         # A specific recorded object can be read even when the entire class is
         # incomplete. Aggregate/zero counts still require complete search coverage.
@@ -159,6 +168,8 @@ def execute(scene, plan, user_assumptions=None, user_assumption_units=None):
         explicit = bool(query.selection.ids or query.selection.number or query.selection.label or query.selection.normalized_bbox) and query.operation in ("sum", "select")
         if not covers and not explicit:
             raise MissingEvidence("This class has not been completely searched: " + query.selection.category)
+        if query.operation in ('count','group','compare'):
+            complete_filters(query.selection)
         objects = selected(scene, query.selection)
         if (query.selection.number or (query.selection.label and explicit)) and len(objects) != 1:
             raise MissingEvidence("The printed room number is absent or ambiguous")
@@ -190,6 +201,7 @@ def execute(scene, plan, user_assumptions=None, user_assumption_units=None):
                 raise MissingEvidence("The second comparison set is not covered")
             if query.other.within and any(o.category == query.other.category and o.parent is None for o in scene.objects):
                 raise MissingEvidence("The second comparison scope has unassigned objects")
+            complete_filters(query.other)
             other = selected(scene, query.other)
             evidence.update(o.id for o in other)
             for obj in other:

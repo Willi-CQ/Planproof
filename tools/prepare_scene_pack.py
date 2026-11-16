@@ -20,7 +20,7 @@ import zipfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'feedback/src'))
 from planproof_feedback.archive import RangeArchive
-from scene_protocol import canonical,digest,freeze
+from scene_protocol import canonical,digest,freeze,training_identities
 
 ARCHIVE='https://fwjydgxpttajiqpfmqtj.supabase.co/storage/v1/object/public/stoa-junction-2026/junction-dataset.zip'
 
@@ -36,7 +36,7 @@ def prepare(args):
         raise ValueError('Use untouched output and reference-only source')
     inventory={row['Path'] for row in csv.DictReader(args.archive_inventory.open(encoding='utf-8-sig'))}
     training=[json.loads(line) for line in args.training_inventory.read_text().splitlines()]
-    trained={r['group_id'] for r in training if r.get('split')=='train'}
+    _,trained=training_identities(training)
     test={r['group_id'] for r in training if r['publisher_split']=='test' and r['inventory_origin'].startswith('scene-v1')}
     excluded=set()
     from audit_scene_pack_overlap import used_groups

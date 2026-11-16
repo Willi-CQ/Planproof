@@ -34,6 +34,7 @@ flowchart LR
   Single-flight is per backend process; separate processes may repeat extraction
   before the first atomic save. Run one ingestion worker for this candidate.
 - Native PDF reading separates rendered text from invisible render-mode3 text,
+  rejects overlapping later paint and flat invisible text regions,
   preserves individual baselines, handles page rotation, reads table cells and
   unit-bearing areas, splits enclosing fills on explicit wall strokes, and links
   two printed dimensions to matching rectangular side segments. It never derives
@@ -123,6 +124,12 @@ After an explicit question has ingested a page:
   receive method `user` and source-page evidence. Stale revisions return409;
   invalid geometry/references return422. No frontend change is required.
 
+Correcting a source anchor invalidates dependent quantities and completeness.
+Explicitly repair dependent facts before recalculating from the corrected values;
+the previous measurement cannot silently survive an edited source label. Counts
+with a semantic label also require that attribute to be established for every
+candidate; unlabelled doors cannot establish zero main entrances.
+
 The new metadata in answers is additive: scene identity/revision, query program,
 intermediate calculations, object IDs and measured timings. Existing canonical
 citations, question history, activity observation and PDF export contracts remain.
@@ -141,8 +148,15 @@ A100. A first misregistered fit was quarantined and consumes the fourth-fit
 allowance; no additional seed repeat is authorized in this run. Earlier dependency
 setup failures fitted no model. `scene_export.py` fits thresholds on publisher
 validation only, exports graph-NMS ONNX, checks identical-tensor PyTorch/ONNX
-counts and boxes, and disables serving if parity fails. Its count agreement is a
+counts and one-to-one box correspondence, and disables serving if parity fails.
+Validation reports also show majority-count and zero-count controls. Its count agreement is a
 **validation annotation-agreement diagnostic**, not unbiased end-to-end accuracy.
+
+`resume_scene_training.py` restores an interrupted owned checkpoint with a verified
+prior wall-time upper bound. It preserves the original total cap and records an
+immutable segment admission; completed-epoch CSV time alone is insufficient to
+account for startup and interrupted batches. The helper is ready but has not yet
+been exercised against the paused checkpoint. Shell launchers retain LF endings.
 
 `prepare_scene_pack.py` selects fresh source groups without answer values, excludes
 known training/prior evaluation groups, and produces a frozen160-case draft:
@@ -150,6 +164,8 @@ known training/prior evaluation groups, and produces a frozen160-case draft:
 are publisher-reported; text keys use an independent native-word pass. Draft labels
 remain unreviewed and cannot satisfy the gold-review promotion gate. The original
 final Stoa partition and old benchmark labels remain unchanged.
+The corrected V2 source pack passes known-training and prior-group overlap audits;
+it still needs reviewed unanswerable cases before it can be a qualifying protocol.
 
 `scene_protocol.py freeze` separates evaluator keys from public questions and binds
 all inputs/keys. `run_scene_cohort.py` writes one terminal attempt per case, never
@@ -166,6 +182,10 @@ workloads including ingestion, cached p95<=5s, reviewed gold, source-overlap aud
 and <=EUR50 additional spend. Cold targets remain15s vector/30s raster/120s large;
 record hardware, cold ingestion, warm work and GPU time separately. Cost or overlap
 unknowns fail qualification; an offline HTML report presents failures explicitly.
+The scorer also requires zero/unanswerable coverage, never credits a provider
+outage as a correct abstention, and treats bare numerical strings consistently in
+both conditions. Successful metered calls release unused retry reservations only
+when token usage is complete; unknown usage and failed attempts remain reserved.
 
 ## Boundaries still needing qualification
 
@@ -173,8 +193,9 @@ Containment requires an explicit closed boundary; apartment-role and adjacency
 coverage are not guessed. The graph contract can hold adjacency/opening edges,
 but readers do not fabricate them from overlapping bounding boxes. Tables expose
 cells/anchors and unit-bearing quantities, not an assumed complete schedule schema.
-Text embedded inside a raster requires a visual provider. Text hidden by subsequent
-occluding PDF paint is not fully audited by the render-mode visibility check.
+Text embedded inside a raster requires a visual provider. The native visibility
+audit is conservative: later overlapping paint can exclude readable text too;
+it does not reconstruct every PDF clipping/optional-content interaction.
 Native curves, holes and unsupported annotations remain partial instead of being
 silently approximated. Mixed building/floor/layout counts must remain distinct.
 

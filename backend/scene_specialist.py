@@ -6,6 +6,7 @@ import time
 from PIL import Image
 
 from scene_refinement import Inspection
+from scene_budget import usage_upper_bound
 
 
 class SelectiveInspector:
@@ -26,16 +27,24 @@ class SelectiveInspector:
         remaining=getattr(self.compiler,'deadline',time.monotonic()+30)-time.monotonic()
         if remaining<1:
             raise TimeoutError('Question deadline reached')
-        self.compiler.ledger.admit(float(tariff['max_call_eur']),'nemotron:' + tariff['model'],os.getenv('PLANPROOF_SCENE_SPEND_PHASE','development'))
+        service=self.specialist_factory()
+        actual=service.service.backends['feedback'].settings.get('model')
+        if actual!=tariff['model']:
+            raise ValueError('Nemotron tariff does not match the configured provider model')
+        token=self.compiler.ledger.admit(float(tariff['max_call_eur']),'nemotron:' + tariff['model'],os.getenv('PLANPROOF_SCENE_SPEND_PHASE','development'))
+        charge={'provider':'nemotron','model':tariff['model'],'eur_upper_bound':float(tariff['max_call_eur']),'state':'reserved'}
         if hasattr(self.compiler,'charges'):
-            self.compiler.charges.append({'provider':'nemotron','model':tariff['model'],'eur_upper_bound':float(tariff['max_call_eur']),'state':'reserved'})
+            self.compiler.charges.append(charge)
         image = Image.open(io.BytesIO(png)).convert('RGB')
         encoded = encode_image(image,'scene-tile-' + str(tile),self.page.source_sha256,self.page.page_index,{'max_edge':1536})
         self.calls += 1
         # Reservation remains charged: this service does not expose monetary
         # usage suitable for a defensible actual-cost settlement.
-        service = self.specialist_factory()
         response = service.inspect('COUNT_UNIT=door_opening. Inventory every physical door opening in this entire tile.',[encoded],timeout_seconds=min(30,remaining))
+        price=usage_upper_bound(response.get('completion',{}).get('usage',{}),tariff)
+        if price is not None:
+            self.compiler.ledger.settle(token,price)
+            charge.update(eur_upper_bound=price,state='usage_estimate')
         if response.get('status') != 'ok':
             raise ValueError('Specialist request failed')
         observed = response['result']

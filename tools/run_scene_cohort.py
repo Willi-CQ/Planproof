@@ -22,7 +22,7 @@ import agent_pipeline
 import question_agent
 from question_agent import AgentRequest
 from scene_agent import HostedCompiler, answer_scene, stored_scene
-from scene_budget import SpendLedger
+from scene_budget import SpendLedger,usage_upper_bound
 from scene_contracts import DrawingScene
 from scene_store import SceneStore
 from scene_readers import recipe, scene_key
@@ -37,8 +37,14 @@ def metered_legacy(request,root):
     class MeteredTransport(Base):
         def generate(self,*args,**kwargs):
             # A failed attempt may be billable. Reserve for every permitted retry.
-            ledger.admit(float(pricing['max_call_eur'])*self.policy.attempts,'qualified-v6:gemini','qualification')
-            return super().generate(*args,**kwargs)
+            ceiling=float(pricing['max_call_eur'])
+            token=ledger.admit(ceiling*self.policy.attempts,'qualified-v6:gemini','qualification')
+            before=self.request_count
+            response=super().generate(*args,**kwargs)
+            price=usage_upper_bound(getattr(response,'usage_metadata',None),pricing)
+            if price is not None:
+                ledger.settle(token,price+max(0,self.request_count-before-1)*ceiling)
+            return response
     original_factory=agent_pipeline.specialist_service
     class MeteredSpecialist:
         def __init__(self):
@@ -52,8 +58,12 @@ def metered_legacy(request,root):
                 actual=self.inner.service.backends['feedback'].settings.get('model')
                 if not tariff or tariff.get('model')!=actual:
                     raise ValueError('Nemotron tariff must match qualified provider model')
-                ledger.admit(float(tariff['max_call_eur']),'qualified-v6:nemotron','qualification')
-                return target(*args,**kwargs)
+                token=ledger.admit(float(tariff['max_call_eur']),'qualified-v6:nemotron','qualification')
+                response=target(*args,**kwargs)
+                price=usage_upper_bound(response.get('completion',{}).get('usage',{}),tariff)
+                if price is not None:
+                    ledger.settle(token,price)
+                return response
             return wrapped
     question_agent.GeminiTransport=MeteredTransport
     agent_pipeline.specialist_service=MeteredSpecialist

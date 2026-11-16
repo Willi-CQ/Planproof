@@ -18,6 +18,24 @@ from PIL import Image
 from scene_training import GENERAL, SYMBOLS, sha
 
 
+def boxes_match(left,right,tolerance=1):
+    """One-to-one box correspondence; a single reference cannot match twice."""
+    if len(left)!=len(right):
+        return False
+    edges=[[j for j,other in enumerate(right) if np.max(np.abs(row[:4]-other[:4]))<tolerance] for row in left]
+    assigned={}
+    def match(index,visited):
+        for other in edges[index]:
+            if other in visited:
+                continue
+            visited.add(other)
+            if other not in assigned or match(assigned[other],visited):
+                assigned[other]=index
+                return True
+        return False
+    return all(match(index,set()) for index in range(len(left)))
+
+
 def tensor(path, size=1280):
     image=Image.open(path).convert('RGB')
     w,h=image.size
@@ -69,13 +87,18 @@ def export(run, manifest_path, family, output):
         expected=[sum(a['category']==cls for a in r['annotations']) for r in validation]
         candidates=[]
         for threshold in np.arange(.15,.901,.025):
+            threshold=round(float(threshold),3)
             counts=[int(np.sum((p[:,5]==cid)&(p[:,4]>=threshold))) for p in predictions]
             exact=sum(a==b for a,b in zip(expected,counts))
             mae=sum(abs(a-b) for a,b in zip(expected,counts))/len(counts)
             candidates.append((exact,-mae,float(threshold)))
         exact,negative_mae,threshold=max(candidates)
         thresholds[cls]=round(threshold,3)
-        agreement[cls]={'exact':exact,'total':len(validation),'mae':-negative_mae}
+        counts=Counter(expected)
+        majority_count,majority_correct=max(counts.items(),key=lambda item:(item[1],-item[0]))
+        agreement[cls]={'exact':exact,'total':len(validation),'mae':-negative_mae,
+                        'zero_baseline_correct':counts[0],'majority_baseline_count':majority_count,
+                        'majority_baseline_correct':majority_correct,'gain_over_majority':exact-majority_correct}
     parity=[]
     for record,onnx in list(zip(validation,predictions))[:20]:
         data=tensor(record['image'])
@@ -86,7 +109,7 @@ def export(run, manifest_path, family, output):
             a=onnx[(onnx[:,5]==cid)&(onnx[:,4]>=thresholds[cls])]
             b=pytorch[(pytorch[:,5]==cid)&(pytorch[:,4]>=thresholds[cls])]
             count_equal=len(a)==len(b)
-            boxes_close=count_equal and all(any(np.max(np.abs(row[:4]-other[:4]))<1 for other in b) for row in a)
+            boxes_close=boxes_match(a,b)
             parity.append({'drawing_id':record['id'],'class':cls,'count_equal':count_equal,'boxes_within_1px':boxes_close})
     spec={'model':target.name,'input':{'name':'images','shape':[1,3,1280,1280],'dtype':'float32','layout':'NCHW','channels':'RGB','range':'0..1','preprocess':'PIL RGB, bilinear letterbox114, centered floor padding'},
           'output':{'name':session.get_outputs()[0].name,'shape':[1,1000,6],'nms_in_graph':True,'row':'xyxy score class'},

@@ -5,10 +5,13 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+import sqlite3
 
 from scene_export import export
 
 ROOT=Path('/experiment')
+if (ROOT/'PAUSED.json').exists():
+    raise RuntimeError('Experiment is paused; record explicit resumption before running compute')
 manifest=ROOT/'data/manifest.jsonl'
 reports=[]
 for size,family in [('s','general'),('m','general'),('l','symbols')]:
@@ -42,7 +45,13 @@ compiler={'model':'google/functiongemma-270m-it','source':url,'http_status':stat
           'status':'access_blocked' if status in (401,403) else 'access_probe_only',
           'adaptation_completed':False,'reason':'Original trainable gated weights/license access required; peer Q8 GGUF is not a PyTorch training checkpoint'}
 (ROOT/'compiler-access.json').write_text(json.dumps(compiler,indent=2))
-(ROOT/'experiment-report.json').write_text(json.dumps({'runs':reports,'compiler':compiler,'qualified':False,'incremental_hosted_spend_eur':0,
+ledger=ROOT/'shared-spend.sqlite3'
+committed=None
+if ledger.exists():
+    with sqlite3.connect('file:'+str(ledger)+'?mode=ro',uri=True) as conn:
+        committed=conn.execute('SELECT COALESCE(SUM(amount),0) FROM charges').fetchone()[0]
+(ROOT/'experiment-report.json').write_text(json.dumps({'runs':reports,'compiler':compiler,'qualified':False,
+    'spend_eur_upper_bound':committed,'billed_incremental_spend_eur':None,'training_hosted_generation_calls':0,
     'qualification_blockers':['No independently adjudicated sealed160/60-drawing question pack','No paired qualified-v6 outputs on that pack','No matched paid five/20-question workload evidence'],
     'training_budget':'Three corrected15-minute fits; first misregistered fit quarantined and consumes the fourth-fit allowance; no further repeat; existing server only'},indent=2))
 print('Experiment packaging complete',flush=True)

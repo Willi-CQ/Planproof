@@ -299,6 +299,7 @@ def test_selective_specialist_preserves_normalized_coordinates_and_consent(tmp_p
     compiler=SimpleNamespace(pricing={'nemotron':{'model':'test-model','source_url':'https://example.invalid/tariff','observed_at':'test-only','max_call_eur':.1}},
                              ledger=SpendLedger(tmp_path/'cost.db'))
     class Service:
+        service=SimpleNamespace(backends={'feedback':SimpleNamespace(settings={'model':'test-model'})})
         def inspect(self,*args,**kwargs):
             return {'status':'ok','result':{'status':'observed','scope_complete':True,'objects':[{'bbox':[20,10,40,30],'status':'supported','reason':'clear swing'}]}}
     request=AgentRequest(question='count',allow_nemotron=True)
@@ -423,3 +424,55 @@ def test_source_region_transcription_and_unknown_outdoor_membership():
     assert execute(s,p)['value']=='1.01'
     with pytest.raises(MissingEvidence):
         execute(s,plan(outdoor=False))
+
+
+def test_wrong_class_ids_and_unknown_role_labels_never_become_zero():
+    s=scene()
+    with pytest.raises(MissingEvidence,match='category'):
+        execute(s,plan(ids=['page']))
+    with pytest.raises(MissingEvidence,match='attribute'):
+        execute(s,plan(label='main entrance'))
+    s.objects[1].label='main entrance'
+    s.objects[2].label='internal'
+    assert execute(s,plan(label='main entrance'))['value']==1
+
+
+def test_source_anchor_correction_invalidates_dependent_quantity(tmp_path):
+    from scene_edits import correct
+    s=scene()
+    s.objects += [fact('area-text','text',label='24 m2'),fact('r','room',number='1.01',quantities={'m2':24},evidence_ids=['area-text'])]
+    store=SceneStore(tmp_path)
+    store.save(s)
+    edited=fact('area-text','text',label='18 m2')
+    revised=correct(store,s,{'expected_revision':1,'upsert':[edited.model_dump()],'note':'Printed value corrected'})
+    with pytest.raises(MissingEvidence,match='dependent'):
+        execute(revised,known_form('What is the area of room 1.01?'))
+    repaired=fact('r','room',number='1.01',quantities={'m2':18},evidence_ids=['area-text'])
+    revised=correct(store,revised,{'expected_revision':2,'upsert':[repaired.model_dump()],'note':'Measurement repaired from corrected source'})
+    assert execute(revised,known_form('What is the area of room 1.01?'))['value']==18
+    store.close()
+
+
+def test_painted_over_and_white_on_white_pdf_text_cannot_supply_quantities():
+    from scene_native import visible_lines
+    doc=pymupdf.open()
+    pdf=doc.new_page(width=250,height=150)
+    pdf.insert_text((20,30),'999 m2')
+    pdf.draw_rect([10,10,120,40],fill=(1,1,1),color=(1,1,1))
+    pdf.insert_text((20,70),'888 m2',color=(1,1,1))
+    pdf.insert_text((20,110),'24 m2')
+    payload=doc.tobytes()
+    pix=pdf.get_pixmap()
+    page=Page(pix.tobytes('png'),{},250,150,sha256(payload).hexdigest(),sha256(pix.samples).hexdigest(),pdf_bytes=payload)
+    labels=[line['text'] for line in visible_lines(page)]
+    assert labels==['24 m2']
+    doc.close()
+
+
+def test_usage_accounting_keeps_unknown_counts_reserved_and_includes_thinking():
+    from scene_budget import usage_upper_bound
+    rates={'input_eur_per_million':4,'output_eur_per_million':20}
+    assert usage_upper_bound({},rates) is None
+    assert usage_upper_bound({'prompt_token_count':None,'candidates_token_count':20},rates) is None
+    assert usage_upper_bound({'prompt_tokens':100,'completion_tokens':20},rates)==pytest.approx(.0008)
+    assert usage_upper_bound({'prompt_token_count':100,'candidates_token_count':20,'thoughts_token_count':30,'total_token_count':160},rates)==pytest.approx(.0016)

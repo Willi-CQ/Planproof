@@ -1,6 +1,12 @@
 """Visible native text/table extraction, separate from frozen legacy PDF hints."""
 
+from io import BytesIO
+import math
+
+from PIL import Image
 import pymupdf
+from shapely.geometry import box as shape_box
+from shapely.strtree import STRtree
 
 
 def visible_lines(page):
@@ -10,8 +16,21 @@ def visible_lines(page):
         pdf = doc[page.page_index]
         sx, sy = page.width / pdf.rect.width, page.height / pdf.rect.height
         matrix = pdf.rotation_matrix * pymupdf.Matrix(sx, sy)
+        traces=pdf.get_texttrace()
+        painting=pdf.get_bboxlog()
+        if len(painting)>20000:
+            return ()  # Do not silently truncate a visibility audit.
+        geometries=[]
+        sequences=[]
+        for seq,(kind,bounds,*_) in enumerate(painting):
+            if kind!='ignore-text' and bounds[0]<bounds[2] and bounds[1]<bounds[3]:
+                sequences.append(seq)
+                geometries.append(shape_box(*bounds))
+        tree=STRtree(geometries)
+        signatures={s['seqno']:tuple((c[0],c[2],c[3]) for c in s['chars']) for s in traces}
+        raster=Image.open(BytesIO(page.png)).convert('RGB')
         lines = []
-        for span in pdf.get_texttrace():
+        for span in traces:
             if span.get("type") == 3 or span.get("opacity", 1) <= 0:
                 continue
             # A trace span can cross several text baselines (e.g. Kitchen\n24m2).
@@ -27,17 +46,35 @@ def visible_lines(page):
                 original=pymupdf.Rect(chars[0][3])
                 for char in chars[1:]:
                     original |= pymupdf.Rect(char[3])
+                hidden=False
+                for index in tree.query(shape_box(*original)):
+                    seq=sequences[int(index)]
+                    if seq<=span['seqno']:
+                        continue
+                    # Fill+stroke text can appear twice with identical glyphs.
+                    if signatures.get(seq)==signatures.get(span['seqno']):
+                        continue
+                    overlap=pymupdf.Rect(painting[seq][1])&original
+                    if overlap.get_area()>max(.01,original.get_area()*.01):
+                        hidden=True
+                        break
+                if hidden:
+                    continue
                 rect=original*matrix
                 box = [max(0, rect.x0), max(0, rect.y0), min(page.width, rect.x1), min(page.height, rect.y1)]
                 if text and box[0] < box[2] and box[1] < box[3]:
+                    crop=raster.crop((math.floor(box[0]),math.floor(box[1]),math.ceil(box[2]),math.ceil(box[3])))
+                    if max(high-low for low,high in crop.getextrema())<4:
+                        continue  # White-on-white and other flat, invisible text.
                     lines.append({"text": text[:1000], "bbox": [v * 1000 / (page.width if i % 2 == 0 else page.height) for i, v in enumerate(box)], "visible": True})
         # No silently truncated inventory: callers can mark coverage partial.
         return tuple(lines)
 
 
-def tables(page):
+def tables(page, visible=None):
     if not getattr(page, "pdf_bytes", b""):
         return []
+    visible=visible_lines(page) if visible is None else visible
     with pymupdf.open(stream=page.pdf_bytes, filetype="pdf") as doc:
         pdf = doc[page.page_index]
         matrix = pdf.rotation_matrix * pymupdf.Matrix(page.width / pdf.rect.width, page.height / pdf.rect.height)
@@ -51,6 +88,13 @@ def tables(page):
                     rect = pymupdf.Rect(cells[col_index]) * matrix
                     box = [max(0, rect.x0), max(0, rect.y0), min(page.width, rect.x1), min(page.height, rect.y1)]
                     if box[0] < box[2] and box[1] < box[3]:
+                        checked=[]
+                        for line in visible:
+                            lb=[v*(page.width if i%2==0 else page.height)/1000 for i,v in enumerate(line['bbox'])]
+                            if box[0]<=lb[0] and box[1]<=lb[1] and box[2]>=lb[2] and box[3]>=lb[3]:
+                                checked.append(line['text'])
+                        if ''.join(text.split())!=''.join(''.join(checked).split()):
+                            continue
                         result.append({"bbox": box, "label": text, "row": row_index, "column": col_index})
         return result
 

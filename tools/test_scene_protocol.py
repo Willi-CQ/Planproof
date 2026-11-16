@@ -91,3 +91,28 @@ def test_unknown_cost_and_unmeasured_overlap_fail_release_gate(tmp_path):
     assert not result['checks']['extra_spend_within_50eur']
     report(result,tmp_path/'review.html')
     assert 'default-src' in (tmp_path/'review.html').read_text()
+
+
+def test_training_inventory_checks_actual_split_and_normalized_publisher_ids(tmp_path):
+    records=records_at(tmp_path)
+    records[0]['group_id']='cubi:high_quality/123'
+    inventory=tmp_path/'training.jsonl'
+    inventory.write_text(json.dumps({'group_id':'cubicasa5k:cubicasa5k/high_quality/123','publisher_split':'test','split':'train'}))
+    with pytest.raises(ValueError,match='overlap'):
+        freeze(records,tmp_path/'pack',inventory)
+
+
+def test_processing_outage_is_not_correct_unanswerable_abstention():
+    row={'status':'completed','result':{'answer':{'status':'abstain','answer':None},'completion_reason':'inspection_incomplete','stop_reason':'ValueError'}}
+    assert not score(row,{'unanswerable':True})['correct']
+    row['result']['completion_reason']='clarification_needed'
+    assert score(row,{'unanswerable':True})['correct']
+
+
+def test_numeric_string_cannot_hide_wrong_numerical_answer():
+    row={'result':{'answer':{'status':'answered','answer':'999','unit':'count'}}}
+    assert score(row,{'expected':2,'unit':'count'})['wrong_numeric']
+    row['result']['answer']['answer']='2'
+    assert score(row,{'expected':2,'unit':'count'})['correct']
+    row['result']['answer']['status']='abstain'
+    assert not score(row,{'expected':2,'unit':'count'})['correct']

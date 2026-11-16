@@ -11,6 +11,31 @@ class BudgetExceeded(ValueError):
     pass
 
 
+def usage_upper_bound(usage,pricing):
+    """Price complete provider token counts; missing usage never becomes free."""
+    def get(name):
+        return usage.get(name) if isinstance(usage,dict) else getattr(usage,name,None)
+    incoming=get('prompt_token_count')
+    outgoing=get('candidates_token_count')
+    if incoming is None:
+        incoming=get('prompt_tokens')
+    if outgoing is None:
+        outgoing=get('completion_tokens')
+    thoughts=get('thoughts_token_count')
+    total=get('total_token_count')
+    if any(type(v) is not int or v<0 for v in (incoming,outgoing)):
+        return None
+    if thoughts is not None and (type(thoughts) is not int or thoughts<0):
+        return None
+    outgoing+=thoughts or 0
+    if type(total) is int and total>=incoming:
+        outgoing=max(outgoing,total-incoming)
+    rates=[pricing.get('input_eur_per_million'),pricing.get('output_eur_per_million')]
+    if any(type(v) not in (int,float) or not math.isfinite(v) or v<0 for v in rates):
+        return None
+    return (incoming*rates[0]+outgoing*rates[1])/1e6
+
+
 class SpendLedger:
     def __init__(self, path, ceiling=50.0, qualification_reserve=10.0):
         if not all(math.isfinite(v) for v in (ceiling,qualification_reserve)) or not 0<ceiling<=50 or not 0<=qualification_reserve<=ceiling:
