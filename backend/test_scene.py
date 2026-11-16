@@ -471,6 +471,26 @@ def test_painted_over_and_white_on_white_pdf_text_cannot_supply_quantities():
     doc.close()
 
 
+def test_fill_only_pdf_paths_do_not_become_dimension_strokes_or_crash_native_rooms():
+    from app import register_page,get_page
+    from scene_native import dimension_lines
+    from scene_readers import build_scene,recipe
+    with pymupdf.open() as doc:
+        pdf=doc.new_page(width=300,height=250)
+        pdf.draw_rect([20,50,260,220],color=None,fill=(.97,.97,.97))
+        pdf.insert_text((60,110),'Kitchen')
+        pdf.insert_text((60,130),'24 m2')
+        pdf.draw_line((20,235),(260,235),width=.5)
+        pdf.draw_line((280,50),(280,220),width=3)
+        assert any(p['width'] is None for p in pdf.get_drawings())
+        uploaded=register_page(doc.tobytes(),1)
+    _,page=get_page(uploaded.document_id)
+    assert len(dimension_lines(page))==1
+    assert len(dimension_lines(page,walls=True))==1
+    snapshot=build_scene(page,0,recipe([]))
+    assert execute(snapshot,known_form('What is the printed area of Kitchen in m2?'))['value']==24
+
+
 def test_usage_accounting_keeps_unknown_counts_reserved_and_includes_thinking():
     from scene_budget import usage_upper_bound
     rates={'input_eur_per_million':4,'output_eur_per_million':20}

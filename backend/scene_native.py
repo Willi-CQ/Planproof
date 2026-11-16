@@ -111,8 +111,14 @@ def dimension_lines(page, walls=False):
             return []
         result=[]
         for path in paths:
-            width=path.get('width',2)
-            if ((width<2 if walls else width>1.5) or path.get('stroke_opacity',1)<=0):
+            # PyMuPDF reports width/opacity=None for fill-only paths. Those
+            # polygons remain room evidence, but are never dimension/wall strokes.
+            if 's' not in path.get('type',''):
+                continue
+            width,opacity=path.get('width'),path.get('stroke_opacity')
+            if (not isinstance(width,(int,float)) or not isinstance(opacity,(int,float))
+                or not math.isfinite(width) or not math.isfinite(opacity)
+                or width<=0 or opacity<=0 or (width<2 if walls else width>1.5)):
                 continue
             for item in path['items']:
                 if item[0]=='l':

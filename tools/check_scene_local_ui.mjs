@@ -22,7 +22,7 @@ page.on('pageerror',error=>errors.push(String(error)));
 try {
   await page.goto('http://127.0.0.1:8008');
   await expect(page.getByRole('heading',{name:'Your plans. Clearly understood.'})).toBeVisible();
-  const fixture=path.join(root,'..','_planproof_overnight','.artifacts','overnight','policy13','inputs','printed.pdf');
+  const fixture=process.env.PLANPROOF_LOCAL_FIXTURE||path.join(root,'..','_planproof_overnight','.artifacts','overnight','policy13','inputs','printed.pdf');
   await page.getByLabel('Upload drawing',{exact:true}).setInputFiles({name:'synthetic-local.pdf',mimeType:'application/pdf',buffer:await readFile(fixture)});
   await expect(page.getByTestId('source-image')).toBeAttached();
   await page.getByLabel('Question about this drawing').fill('What is the printed area of Kitchen in m2?');

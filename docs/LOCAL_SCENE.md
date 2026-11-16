@@ -60,6 +60,9 @@ require a recorded unambiguous boundary/membership. Missing classes, unassigned
 objects, unknown door roles, building-wide storeys and unsupported phrasing remain
 unresolved. The local parser is bounded; it is not a general conversational model.
 Scanned room text does not gain OCR just because the fixture detector found objects.
+Native room association currently requires an eligible simple filled polygon
+enclosing the label and quantity; an outline-only or compound boundary can remain
+unresolved even when its text is readable.
 
 Click source citations to inspect the same boxes used in the answer. Existing
 task history, refresh and PDF export remain. The scene GET/PATCH endpoints in
@@ -85,3 +88,20 @@ on the former server; the l fit and compiler adaptation were not completed.
 
 All new local experiments, UI captures, diagnostic outputs and reports stay in
 ignored `.artifacts/`. There is no deployment, new server or paid inference.
+
+## First local diagnostic: failed quality/coverage check
+
+Frozen revision `f0e0c2e` completed160terminal attempts:10answered,150unresolved;
+7draft matches and3wrong numeric answers. All issued numbers passed calculation
+and citation replay. This does not establish recognition correctness.80PDF attempts
+hit a reader TypeError caused by fill-only paths whose stroke width is None;
+70raster questions exceeded the local grammar. Current source fixes the PDF crash
+and adds a synthetic regression, but the160outputs and score remain unchanged.
+No post-repair test-set rerun or parser tuning on those questions was performed.
+This candidate is not a general replacement for the hosted question agent.
+
+The pre-repair fixed fixture workloads measured5/20cached-question p95 at
+0.813/0.938seconds, with11.825/12.025seconds ingestion and18.639/31.232seconds
+including process startup and all questions. Both used zero hosted calls. These
+are timings of that fixed supported workload on this22-logical-CPU Windows laptop,
+not quality/cost comparisons with V6 or guarantees for arbitrary drawings.
