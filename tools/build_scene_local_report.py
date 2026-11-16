@@ -6,7 +6,7 @@ import io
 import json
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image,ImageOps
 import pymupdf
 
 
@@ -24,7 +24,7 @@ def build(pack, trial, destination):
                 pix=document[case.get('page_index',0)].get_pixmap()
                 drawing=Image.open(io.BytesIO(pix.tobytes('png'))).convert('RGB')
         else:
-            drawing=Image.open(source).convert('RGB')
+            drawing=ImageOps.exif_transpose(Image.open(source)).convert('RGB')
         drawing.thumbnail((900,900))
         buffer=io.BytesIO()
         drawing.save(buffer,format='JPEG',quality=75)
