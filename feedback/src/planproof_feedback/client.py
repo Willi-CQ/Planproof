@@ -40,6 +40,9 @@ class NemotronClient:
     def _request(
         self, suffix: str, payload: dict | None = None, *, audit=None
     ) -> tuple[dict, float]:
+        from .offline import offline_enabled
+        if offline_enabled():
+            raise ProviderError('Hosted inference is disabled in local-only mode')
         request = urllib.request.Request(
             self.settings["base_url"].rstrip("/") + suffix,
             data=json.dumps(payload, allow_nan=False).encode() if payload is not None else None,

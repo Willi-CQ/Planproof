@@ -257,6 +257,9 @@ class ResilientGeminiTransport:
     def generate(
         self, history, tools, *, deadline=None, phase="normal", max_attempts=None
     ):
+        from planproof_feedback.offline import offline_enabled
+        if offline_enabled():
+            raise ProviderFailure({'error_code':'OfflineMode','category':'configuration','retryable':False})
         started = time.monotonic()
         self.phase = phase
         deadline = min(

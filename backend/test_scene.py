@@ -404,12 +404,14 @@ def test_model_hash_guard_and_exact_letterbox_class_routing(tmp_path,monkeypatch
             data=inputs['images']
             assert data.shape==(1,3,1280,1280) and data.dtype==np.float32
             assert data[0,0,0,0]==pytest.approx(114/255)
-            rows=[[64,384,128,448,.7,0],[192 if self.special else 64,384,256 if self.special else 128,448,.9,1],[0,0,0,0,0,0]]
+            # The graph keeps two doors at IoU.6. Do not apply an additional
+            # same-view IoU.5 suppression after the already calibrated graph NMS.
+            rows=[[64,384,128,448,.7,0],[80,384,144,448,.7,0],[192 if self.special else 64,384,256 if self.special else 128,448,.9,1],[0,0,0,0,0,0]]
             return [np.array([rows],dtype=np.float32)]
     monkeypatch.setitem(sys.modules,'onnxruntime',SimpleNamespace(SessionOptions=lambda:SimpleNamespace(),InferenceSession=Session))
     detected=detect(drawing().png,[first,second])
     assert detected['coverage']==['door','window']
-    assert len(detected['objects'])==2
+    assert len(detected['objects'])==3
     window=next(o for o in detected['objects'] if o['category']=='window')
     assert window['bbox']==pytest.approx([30,10,40,20])
     first.write_text(json.dumps(base|{'weights_sha256':'wrong hash'}))

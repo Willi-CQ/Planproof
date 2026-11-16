@@ -208,3 +208,9 @@ Primary references checked15November2026: [CubiCasa publisher and CC BY-NC4.0
 license](https://github.com/CubiCasa/CubiCasa5k), [Ultralytics training](https://docs.ultralytics.com/modes/train/),
 [ONNX export](https://docs.ultralytics.com/modes/export/), [FunctionGemma access
 and adaptation model card](https://huggingface.co/google/functiongemma-270m-it).
+
+## No-credit local route
+
+See [LOCAL_SCENE.md](LOCAL_SCENE.md) for the CPU launcher, pinned imported research
+models, provider guards and diagnostic limits. It preserves the frozen UI and
+does not promote this candidate to qualified production.

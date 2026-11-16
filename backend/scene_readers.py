@@ -302,6 +302,9 @@ def detect(png, specs):
     import numpy as np
     import onnxruntime as ort
 
+    if hasattr(ort,'disable_telemetry_events'):
+        ort.disable_telemetry_events()
+
     image = Image.open(io.BytesIO(png)).convert("RGB")
     width, height = image.size
     result, coverage, readers = [], set(), []
@@ -323,7 +326,7 @@ def detect(png, specs):
             regions += extra
         rows = []
         size = spec['input']['shape'][2]
-        for region in regions:
+        for view_index,region in enumerate(regions):
             view = image.crop(region)
             vw,vh = view.size
             scale = min(size/vw,size/vh)
@@ -337,7 +340,7 @@ def detect(png, specs):
                 if score <= 0:
                     continue
                 rows.append([region[0]+(float(x0)-left)/scale,region[1]+(float(y0)-top)/scale,
-                             region[0]+(float(x1)-left)/scale,region[1]+(float(y1)-top)/scale,float(score),float(clsid)])
+                             region[0]+(float(x1)-left)/scale,region[1]+(float(y1)-top)/scale,float(score),float(clsid),view_index])
         reader = "onnx:" + key[1]
         readers.append(reader)
         # Class routing is explicit in a sidecar. First configured model owns
@@ -347,7 +350,7 @@ def detect(png, specs):
             result = [o for o in result if o["category"] != cls]
             coverage.add(cls)
         accepted = []
-        for x0, y0, x1, y1, score, clsid in sorted(rows,key=lambda r:-r[4]):
+        for x0, y0, x1, y1, score, clsid, view_index in sorted(rows,key=lambda r:-r[4]):
             import math
             if not all(math.isfinite(v) for v in (x0,y0,x1,y1,score,clsid)) or clsid != int(clsid) or not 0<=score<=1:
                 raise ValueError('Invalid detector output')
@@ -360,10 +363,10 @@ def detect(png, specs):
             box = [max(0,min(width,x0)),max(0,min(height,y0)),max(0,min(width,x1)),max(0,min(height,y1))]
             if box[0] >= box[2] or box[1] >= box[3]:
                 continue
-            if any(o['category']==cls and iou(o['bbox'],box)>=.5 for o in accepted):
+            if any(view_index!=view and o['category']==cls and iou(o['bbox'],box)>=.5 for o,view in accepted):
                 continue
-            accepted.append(Fact(id=object_id(reader, cls, box), category=cls, bbox=box,
+            accepted.append((Fact(id=object_id(reader, cls, box), category=cls, bbox=box,
                                method="detected", reader=reader, confidence=float(score),
-                               attributes={"membership_unresolved": True}).model_dump())
-        result.extend(accepted)
+                               attributes={"membership_unresolved": True}).model_dump(),view_index))
+        result.extend(o for o,_ in accepted)
     return {"objects": result, "coverage": sorted(coverage), "reader": "+".join(readers)}

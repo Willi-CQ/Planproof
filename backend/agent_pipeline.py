@@ -51,6 +51,11 @@ def specialist_service():
 
 def ask(document_id, page, request, *, observer=None):
     from agent_profile import SCENE, active_profile
+    from planproof_feedback.offline import offline_enabled
+    if active_profile()==SCENE and offline_enabled():
+        from scene_agent import answer_scene
+        # No direct/visual request can escape the local-only provider boundary.
+        return answer_scene(page,request,observer=observer)
     if active_profile() == SCENE and request.mode == "auto":
         from scene_agent import answer_scene
         return answer_scene(page, request, observer=observer)

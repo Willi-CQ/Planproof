@@ -200,6 +200,9 @@ def get_page(document_id: str) -> tuple[int, Page]:
 
 
 def read_with_gemini(png: bytes, label: str) -> Literal["unavailable", "found", "uncertain"]:
+    from planproof_feedback.offline import offline_enabled
+    if offline_enabled():
+        return 'unavailable'
     config = gemini_config()
     if config is None:
         return "unavailable"
@@ -318,6 +321,9 @@ def question_agent_status():
     from agent_profile import active_profile
 
     profile = active_profile()
+    from planproof_feedback.offline import offline_enabled
+    if profile=='scene-v1' and offline_enabled():
+        return {'configured':True,'model':'Local ONNX + native PDF','connection_verified':False,'agent_profile':profile,'offline':True}
     try:
         _, model = question_agent_settings()
         return {"configured": True, "model": model, "connection_verified": False, "agent_profile": profile}

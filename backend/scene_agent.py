@@ -15,6 +15,7 @@ from scene_readers import build_scene, digest, recipe, scene_key
 from scene_contracts import fingerprint
 from scene_refinement import Inspection, refine
 from scene_store import SceneStore
+from planproof_feedback.offline import offline_enabled, require_online
 
 _stores, _lock = {}, threading.Lock()
 
@@ -38,11 +39,13 @@ def stored_scene(page):
 def plan_key(scene,request):
     return fingerprint([scene.key,scene.revision,request.question,request.unit,
                         digest(Path(__file__).with_name('scene_query.py')),digest(Path(__file__).with_name('scene_planner.py')),
-                        os.getenv('GEMINI_MODEL','configured-default'),os.getenv('PLANPROOF_SCENE_COMPILER_CAPSULE','')])
+                        os.getenv('GEMINI_MODEL','configured-default'),os.getenv('PLANPROOF_SCENE_COMPILER_CAPSULE',''),
+                        digest(Path(__file__).with_name('scene_offline_planner.py')) if offline_enabled() else None])
 
 
 class HostedCompiler:
     def __init__(self, request, root):
+        require_online()
         self.request = request
         ledger_path=Path(os.getenv('PLANPROOF_SCENE_SPEND_LEDGER',str(Path(__file__).resolve().parents[1]/'.artifacts/scene-experiment-spend.sqlite3')))
         self.ledger = SpendLedger(ledger_path)
@@ -61,6 +64,7 @@ class HostedCompiler:
         self.deadline = time.monotonic() + 120
 
     def __call__(self, instruction, payload, image):
+        require_online()
         if not self.request.allow_gemini:
             raise PermissionError('Gemini permission required')
         if self.calls >= 13 or len(payload) > 180000:
@@ -119,6 +123,8 @@ def answer_scene(page, request, *, observer=None, store=None, detector=None, com
 
     result = {'status':'unavailable','answer':None,'canonical_citations':[], 'agent_profile':'scene-v1', 'request_id': request_id,
               'stage':'drawing_scene_query', 'mode':request.mode, 'nemotron_calls':0, 'algorithm_used':False}
+    if offline_enabled():
+        result['offline']=True
     scene, plan, computation = None, None, None
     try:
         specs = json.loads(os.getenv('PLANPROOF_SCENE_MODEL_SPECS', '[]'))
@@ -135,6 +141,9 @@ def answer_scene(page, request, *, observer=None, store=None, detector=None, com
         result['scene'] = {'key':key,'revision':scene.revision,'cached':cached,'ingestion_seconds':scene.seconds,'warnings':scene.warnings}
         emit('Drawing inventory ready',cached=cached,seconds=scene.seconds)
         plan = known_form(request.question,request.unit)
+        if plan is None and offline_enabled():
+            from scene_offline_planner import local_plan
+            plan=local_plan(request.question,scene,request.unit)
         if plan is None:
             plan=store.load_plan(plan_key(scene,request))
         local_capsule=os.getenv('PLANPROOF_SCENE_COMPILER_CAPSULE')
@@ -145,6 +154,8 @@ def answer_scene(page, request, *, observer=None, store=None, detector=None, com
             except (ImportError,OSError,ValueError,RuntimeError):
                 emit('Local question compiler unavailable; using configured fallback')
         if plan is None:
+            if offline_enabled():
+                raise MissingEvidence('Local mode could not resolve this question. Try a fixture count, a named/numbered room area, or provide a specific room or apartment label.')
             if compiler is None:
                 compiler = HostedCompiler(request,root)
             emit('Compiling the question into a bounded scene query')
@@ -157,7 +168,7 @@ def answer_scene(page, request, *, observer=None, store=None, detector=None, com
         except MissingEvidence:
             # One class, one refinement round. No scalar visual answer is accepted.
             classes = {q.selection.category for q in plan.queries.values()}
-            if len(classes) != 1 or not request.allow_gemini:
+            if len(classes) != 1 or not request.allow_gemini or offline_enabled():
                 raise
             if compiler is None:
                 compiler = HostedCompiler(request,root)
