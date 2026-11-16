@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -37,13 +38,18 @@ def mounted_file(path,root):
     return root/Path(path).relative_to('/kaggle/working')
 
 
+def mounted_matches(relative,kind='notebooks'):
+    root=Path('/kaggle/input')
+    return [*root.glob(f'{kind}/*/*/{relative}'),*root.glob(f'*/{relative}')]
+
+
 def fixed_target_replay(raster_root,output):
     source=raster_root/'work/planproof/source'
     # Saved-query replay needs the runtime dependencies, not an editable install
     # into Kaggle's read-only attached source directory.
     subprocess.run([sys.executable,'-m','pip','install','-r',str(source/'backend/requirements.txt'),'ruff==0.11.13'],
                    stdout=(output/'analysis-dependencies.log').open('w'),stderr=subprocess.STDOUT,check=True,timeout=600)
-    harnesses=[p.parent for p in Path('/kaggle/input').rglob('peer_remote_report.py') if p.parent.name=='remote-harness']
+    harnesses=[p.parent for p in mounted_matches('remote-harness/peer_remote_report.py','datasets')]
     if harnesses:
         programs=[str(harnesses[0]/name) for name in ('peer_remote_checks.py','peer_remote_reproduce.py','peer_remote_native.py','peer_remote_report.py','test_count_evidence.py')]
         with (output/'final-source-lint.log').open('w') as log:
@@ -52,22 +58,31 @@ def fixed_target_replay(raster_root,output):
     stock=raster_root/'work/peers/blueline'
     manifest=raster_root/'results/pilot-manifest.json'
     with tempfile.TemporaryDirectory(prefix='planproof-replay-') as temporary:
-        # Attached Kaggle inputs are no-exec. Keep the source/dependency bytes
-        # unchanged, but copy the parser runtime to executable worker scratch.
-        app=Path(temporary)/'blueline/app'
-        shutil.copytree(stock/'app/server',app/'server')
-        shutil.copytree(stock/'app/node_modules',app/'node_modules',symlinks=False)
-        shutil.copyfile(stock/'app/package.json',app/'package.json')
-        esbuild=app/'node_modules/@esbuild/linux-x64/bin/esbuild'
-        esbuild.chmod(0o755)
+        # This keyword function only depends on TARGETS. Execute the exact two
+        # source slices using Node's native type stripping; no image runtime,
+        # dependency copy, esbuild, detector or model is needed for this replay.
+        stock_file=stock/'app/server/src/solvers/raster.ts'
+        text=stock_file.read_text()
+        patterns=[r'export const TARGETS: Target\[\] = \[.*?\n\];',
+                  r'export function rasterTarget\(question: string\): Target \| null \{.*?\n\}']
+        slices=[]
+        for pattern in patterns:
+            matches=re.findall(pattern,text,re.S)
+            if len(matches)!=1:
+                raise ValueError('Pinned pure keyword source shape changed')
+            slices.append(matches[0])
+        pure='\n'.join(slices)
+        dump(output/'target-parser-source.json',{'stock_file_sha256':digest(stock_file),
+             'unchanged_slices_sha256':hashlib.sha256(pure.encode()).hexdigest(),
+             'execution':'Exact TARGETS and rasterTarget slices, Node native type stripping'})
         script=Path(temporary)/'targets.mts'
         script.write_text('''import {readFileSync,writeFileSync} from 'node:fs';
-const {rasterTarget}=await import(process.env.STOCK_RASTER!);
+'''+pure+'''
 const cases=JSON.parse(readFileSync(process.env.MANIFEST!,'utf8')).cases;
 writeFileSync(process.env.TARGETS!,JSON.stringify(Object.fromEntries(cases.map((c:any)=>[c.id,rasterTarget(c.question)?.detectorClasses??null]))));
 ''')
-        env={**os.environ,'STOCK_RASTER':str(app/'server/src/solvers/raster.ts'),'MANIFEST':str(manifest),'TARGETS':str(output/'fixed-targets.json'),'ESBUILD_BINARY_PATH':str(esbuild)}
-        result=subprocess.run(['node',str(app/'node_modules/tsx/dist/cli.mjs'),str(script)],env=env,capture_output=True,text=True,timeout=90)
+        env={**os.environ,'MANIFEST':str(manifest),'TARGETS':str(output/'fixed-targets.json')}
+        result=subprocess.run(['node','--experimental-strip-types',str(script)],env=env,capture_output=True,text=True,timeout=90)
         (output/'target-parser.log').write_text(result.stdout+result.stderr)
         if result.returncode:
             raise RuntimeError('Saved stock target parser could not be loaded')
@@ -134,11 +149,11 @@ def main():
     output.mkdir(exist_ok=True)
     receipt={'schema':'planproof-peer-independent-review-v1','new_inference':False,'training':False,'hosted_calls':0,'qualified':False}
     try:
-        raster_path=next(Path('/kaggle/input').rglob('pilot-summary.json'))
+        raster_path=mounted_matches('results/pilot-summary.json')[0]
         raster_root=raster_path.parent.parent
-        native_path=next(Path('/kaggle/input').rglob('native-summary.json'))
+        native_path=mounted_matches('native-results/native-summary.json')[0]
         native_root=native_path.parent.parent
-        audits=next(p for p in Path('/kaggle/input').rglob('peer-source-audit.json') if (p.parent.parent/'work/peers').is_dir())
+        audits=next(p for p in mounted_matches('results/peer-source-audit.json') if (p.parent.parent/'work/peers').is_dir())
         raster=read(raster_path)
         native=read(native_path)
         source_audit=read(audits)
