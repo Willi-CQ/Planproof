@@ -22,7 +22,7 @@ def package(model_dir,notices,output,revision):
         for path in (ROOT/directory).rglob(pattern):
             if path.is_file() and '__pycache__' not in path.parts and not path.name.startswith('test_'):
                 entries[path.relative_to(ROOT).as_posix()]=path.read_bytes()
-    for name in ['backend/requirements.txt','backend/requirements-scene.txt','feedback/pyproject.toml','feedback/config.toml','tools/run_scene_local.py','docs/LOCAL_SCENE.md','docs/SCENE_V1.md']:
+    for name in ['backend/requirements.txt','backend/requirements-scene.txt','feedback/pyproject.toml','feedback/config.toml','tools/run_scene_local.py','docs/LOCAL_SCENE.md','docs/SCENE_V1.md','docs/LOCAL_MODEL_PROVENANCE.md']:
         entries[name]=(ROOT/name).read_bytes()
     # Only declared public-source/model notices, never evaluation drawings/keys.
     for path in notices.rglob('*'):
