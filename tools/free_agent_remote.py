@@ -84,8 +84,9 @@ def prepare_font(out):
     resource.mkdir(exist_ok=True)
     hashes = {}
     for item in policy["files"]:
-        with urllib.request.urlopen(item["url"], timeout=30) as response:
-            raw = response.read(item["bytes"] + 1)
+        # A pinned source asset avoids worker font/network assumptions entirely.
+        source_asset = ROOT / "tools/free_agent_assets/render-font" / item["name"]
+        raw = source_asset.read_bytes()
         blob = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw, usedforsecurity=False).hexdigest()
         if len(raw) != item["bytes"] or blob != item["git_blob_sha1"]:
             raise RuntimeError("Pinned public font/license identity mismatch")
