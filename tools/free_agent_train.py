@@ -7,7 +7,7 @@ All failed/interrupted attempts remain in the admission-based compute ledger.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from collections import Counter
 import gc
@@ -72,7 +72,10 @@ def config(task):
             "assistant_only_loss": task == "vision", "completion_only_loss": task == "router",
             "packing": False, "freeze_visual": True, "freeze_projector": True,
             "max_attempts": 2, "training_device_seconds_max": 7200,
-            "job_wall_seconds": 1800, "soft_training_seconds": 1200,
+            "job_wall_seconds": 1560, "allocation_wall_seconds": 1800, "soft_training_seconds": 1200,
+            "router_chat_template_kwargs": {"enable_thinking": False},
+            "heldout_generation_seconds": 120, "heldout_generation_max_rows": 4,
+            "generation_enable_thinking": False,
             "checkpoint_steps": 25, "checkpoint_seconds": 300, "checkpoint_limit": 2,
             "reserved_vram_bytes_max": 13 * 1024**3, "free_vram_bytes_min": 2 * 1024**3,
             "qualified": False, "real_plan_accuracy_claim": False}
@@ -244,7 +247,7 @@ def reserve_attempt(ledger_path, task, binding, allocated_gpus, resume_id=None):
             attempt["status"] = "running"
             attempt["resumed_at"] = utc()
         else:
-            charge = allocated_gpus * cfg["job_wall_seconds"]
+            charge = allocated_gpus * cfg["allocation_wall_seconds"]
             if len(attempts) >= 2 or any(a.get("task") == task for a in attempts):
                 raise ValueError("At most one admitted training attempt per task, two overall")
             if sum(a["reserved_device_seconds"] for a in attempts) + charge > 7200:
@@ -323,7 +326,8 @@ def allocated_devices():
 def project_dataset(task, rows, root):
     from datasets import Dataset, Image, Sequence
     if task == "router":
-        return Dataset.from_list([{k: row[k] for k in ("prompt", "completion")} for row in rows])
+        return Dataset.from_list([{**{k: row[k] for k in ("prompt", "completion")},
+                                   "chat_template_kwargs": {"enable_thinking": False}} for row in rows])
     projected = [{"messages": row["messages"], "images": [str(environment.safe_file(root, p)) for p in row["images"]]} for row in rows]
     return Dataset.from_list(projected).cast_column("images", Sequence(Image()))
 
@@ -421,7 +425,8 @@ def check_dataset_masks(trainer, rows, cfg):
             if mask is None:
                 # TRL may retain already-masked labels instead of completion_mask.
                 # Reconstruct the independent prefix boundary using its template.
-                prompt_ids = tokenizer.apply_chat_template(rows[index]["prompt"], tokenize=True, add_generation_prompt=True)
+                prompt_ids = tokenizer.apply_chat_template(rows[index]["prompt"], tokenize=True, add_generation_prompt=True,
+                                                          **cfg["router_chat_template_kwargs"])
                 full_ids = batch["input_ids"][0].tolist()
                 if full_ids[:len(prompt_ids)] != prompt_ids:
                     raise ValueError("Router chat-template prompt prefix is inconsistent")
@@ -494,6 +499,308 @@ def verify_cpu_admission(path, binding, train_count):
     return receipt
 
 
+def select_probe_inputs(task, root, manifest_path):
+    """Two fixed rows per conservative source group from each owned held-out split."""
+    manifest = read_json(manifest_path)
+    inputs = []
+    groups = Counter()
+    streams = {}
+    for split in ("training_source_validation", "training_source_test"):
+        relative = f"{task}/{split}.jsonl"
+        path = environment.safe_file(root, relative)
+        if environment.digest(path) != manifest["files"][relative]:
+            raise ValueError("Held-out source stream changed before prediction selection")
+        streams[split] = manifest["files"][relative]
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        count = 0
+        ordered = sorted(rows, key=lambda r: r["id"])
+        if task == "vision":
+            # Public record IDs encode the declared task category; use no label
+            # values or predictions to reserve one OCR/box and one inventory row.
+            preferred = [next((r for r in ordered if marker in r["id"]), None) for marker in ("-visual-", "-inventory-")]
+            priority = [row for row in preferred if row is not None]
+            ordered = priority + [row for row in ordered if row not in priority]
+        for row in ordered:
+            if row["split"] != split or groups[row["group_id"]] >= 2:
+                continue
+            public = {key: row[key] for key in ("id", "group_id", "scene_family", "split", "language")}
+            public["source_sha256"] = row["provenance"]["source_sha256"]
+            if task == "router":
+                if any(turn.get("role") not in ("system", "user") for turn in row["prompt"]):
+                    raise ValueError("Held-out router input contains an assistant or gold turn")
+                public["prompt"] = row["prompt"]
+            else:
+                public["messages"] = [turn for turn in row["messages"] if turn.get("role") in ("system", "user")]
+                public["images"] = row["images"]
+                if not public["messages"] or len(public["images"]) != 1:
+                    raise ValueError("Held-out vision input lacks a source-only image question")
+            inputs.append(public)
+            groups[row["group_id"]] += 1
+            count += 1
+            if count == 2:
+                break
+    selection = {"schema": "planproof-adapter-probe-selection-v1", "task": task, "inputs": inputs,
+                 "stream_sha256": streams, "requested_rows": 4, "selected_rows": len(inputs), "max_rows_per_group": 2,
+                 "groups": len(groups), "split_counts": dict(Counter(row["split"] for row in inputs)),
+                 "scope": "four-case/two-family owned development probe; not independent qualification", "qualified": False}
+    return inputs, selection
+
+
+def close_probe_predictions(path, selection_path, rows):
+    path = Path(path)
+    if path.exists() or path.with_name("predictions-closed.json").exists():
+        raise ValueError("Paired prediction closure is immutable")
+    path.write_text("".join(json.dumps(row, sort_keys=True, allow_nan=False) + "\n" for row in rows), encoding="utf-8")
+    receipt = {"schema": "planproof-adapter-probe-closure-v1", "closed_at": utc(), "attempts": len(rows),
+               "predictions_sha256": environment.digest(path), "selection_sha256": environment.digest(selection_path),
+               "gold_read_for_scoring": False}
+    environment.dump(path.with_name("predictions-closed.json"), receipt)
+    return receipt
+
+
+def finite_json(text):
+    def reject(value):
+        raise ValueError(f"Nonfinite JSON constant: {value}")
+    value = json.loads(text, parse_constant=reject)
+    json.dumps(value, allow_nan=False)
+    return value
+
+
+def bbox_iou(left, right):
+    if not all(isinstance(box, list) and len(box) == 4 and all(type(x) in (int, float) and math.isfinite(x) and 0 <= x <= 1000 for x in box)
+               and box[2] > box[0] and box[3] > box[1] for box in (left, right)):
+        return 0.0
+    intersect = max(0, min(left[2], right[2]) - max(left[0], right[0])) * max(0, min(left[3], right[3]) - max(left[1], right[1]))
+    union = (left[2] - left[0]) * (left[3] - left[1]) + (right[2] - right[0]) * (right[3] - right[1]) - intersect
+    return intersect / union if union else 0.0
+
+
+def probe_case_metrics(prediction, expected, task, validator, tools=None):
+    from jsonschema import Draft202012Validator, ValidationError
+    result = {"strict_json": False, "schema_valid": False, "typed_json": False, "exact_target": False}
+    if prediction["status"] != "answered":
+        return result
+    try:
+        parsed = finite_json(prediction["output"])
+        result["strict_json"] = True
+        validator.validate(parsed)
+    except (ValueError, TypeError, ValidationError):
+        return result
+    result.update(typed_json=True, schema_valid=True, exact_target=parsed == expected)
+    if task == "router":
+        valid_tools = True
+        for step in parsed.get("steps", []):
+            try:
+                if tools is None or step["tool"] not in tools:
+                    valid_tools = False
+                    break
+                Draft202012Validator(tools[step["tool"]]["parameters"]).validate(step["arguments"])
+            except (KeyError, TypeError, ValidationError):
+                valid_tools = False
+        result.update(operation=parsed.get("operation") == expected["operation"], scope=parsed.get("scope") == expected["scope"],
+                      tool_sequence=parsed.get("steps") == expected["steps"], escalation=parsed.get("escalation") == expected["escalation"],
+                      quantity_basis=parsed.get("quantity_basis") == expected["quantity_basis"], valid_tools=valid_tools)
+    elif expected["kind"] == "source_observation":
+        same_kind = parsed.get("kind") == expected["kind"]
+        result.update(kind=same_kind, category=parsed.get("category") == expected["category"],
+                      text_exact=same_kind and parsed.get("category") == expected["category"] and parsed.get("text") == expected["text"],
+                      status_correct=same_kind and parsed.get("visibility") == expected["visibility"],
+                      box_iou=bbox_iou(parsed.get("bbox"), expected["bbox"]) if same_kind else 0.0,
+                      box_match_iou50=same_kind and parsed.get("category") == expected["category"] and bbox_iou(parsed.get("bbox"), expected["bbox"]) >= 0.5,
+                      source_box_iou=bbox_iou(parsed.get("source_bbox"), expected["source_bbox"]) if same_kind else 0.0)
+    else:
+        same_kind = parsed.get("kind") == expected["kind"]
+        remaining = list(parsed.get("objects", [])) if same_kind else []
+        matches = 0
+        for obj in expected["objects"]:
+            candidates = [(bbox_iou(obj["bbox"], other.get("bbox")), index) for index, other in enumerate(remaining)
+                          if other.get("category") == obj["category"]]
+            if candidates and max(candidates)[0] >= 0.5:
+                remaining.pop(max(candidates)[1])
+                matches += 1
+        result.update(kind=same_kind, category=parsed.get("category") == expected["category"],
+                      status_correct=same_kind and parsed.get("coverage") == expected["coverage"],
+                      count_exact=same_kind and parsed.get("category") == expected["category"] and parsed.get("count") == expected["count"],
+                      count_consistent_with_objects=same_kind and parsed.get("count") == len(parsed.get("objects", [])),
+                      matched_objects=matches, expected_objects=len(expected["objects"]),
+                      proposed_objects=len(parsed.get("objects", [])) if same_kind else 0)
+    return result
+
+
+def grade_closed_probe(task, root, manifest_path, out):
+    """Only called after every prediction is durably closed and hashed."""
+    out = Path(out)
+    closure = read_json(out / "predictions-closed.json")
+    if closure["predictions_sha256"] != environment.digest(out / "predictions.jsonl") or closure["selection_sha256"] != environment.digest(out / "selected-inputs.json"):
+        raise ValueError("Paired probe predictions/selection changed after closure")
+    selection = read_json(out / "selected-inputs.json")
+    wanted = {row["id"] for row in selection["inputs"]}
+    gold = {}
+    manifest = read_json(manifest_path)
+    for split, sha in selection["stream_sha256"].items():
+        path = environment.safe_file(root, f"{task}/{split}.jsonl")
+        if environment.digest(path) != sha:
+            raise ValueError("Held-out gold stream changed after prediction closure")
+        for line in path.read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            if row["id"] in wanted:
+                gold[row["id"]] = row["target"]
+    if set(gold) != wanted:
+        raise ValueError("A selected owned probe target is missing")
+    from jsonschema import Draft202012Validator, ValidationError
+    contract = read_json(environment.safe_file(root, manifest["tool_contract_path"]))
+    validator = Draft202012Validator(contract[f"{task}_target_schema"])
+    rows = [json.loads(line) for line in (out / "predictions.jsonl").read_text(encoding="utf-8").splitlines()]
+    expected_pairs = {(mode, case_id) for case_id in wanted for mode in ("base", "adapter")}
+    if len(rows) != len(expected_pairs) or {(row["mode"], row["id"]) for row in rows} != expected_pairs:
+        raise ValueError("All admitted base/adapter attempts must remain in the closed probe")
+    scores = []
+    for row in rows:
+        try:
+            metrics = probe_case_metrics(row, gold[row["id"]], task, validator, contract["tools"])
+        except ValidationError:
+            metrics = {"typed_json": False, "exact_target": False}
+        scores.append({"id": row["id"], "mode": row["mode"], "split": row["split"], "status": row["status"], "metrics": metrics})
+    aggregate = {}
+    for mode in ("base", "adapter"):
+        attempts = [row for row in scores if row["mode"] == mode]
+        aggregate[mode] = {"attempts": len(attempts), "answered": sum(row["status"] == "answered" for row in attempts),
+                           "typed_json": sum(row["metrics"]["typed_json"] for row in attempts),
+                           "exact_targets": sum(row["metrics"]["exact_target"] for row in attempts),
+                           "exact_target_rate": sum(row["metrics"]["exact_target"] for row in attempts) / len(attempts) if attempts else None}
+        relevant = {}
+        for row in attempts:
+            expected = gold[row["id"]]
+            fields = ("operation", "scope", "tool_sequence", "escalation", "quantity_basis", "valid_tools") if task == "router" else (
+                ("kind", "category", "text_exact", "status_correct", "box_match_iou50") if expected["kind"] == "source_observation"
+                else ("kind", "category", "count_exact", "status_correct", "count_consistent_with_objects"))
+            for field in fields:
+                value = relevant.setdefault(field, {"correct": 0, "attempts": 0})
+                value["attempts"] += 1
+                value["correct"] += bool(row["metrics"].get(field, False))
+        aggregate[mode]["component_metrics"] = relevant
+    result = {"schema": "planproof-adapter-owned-probe-score-v1", "prediction_closure": closure, "scores": scores,
+              "aggregate": aggregate, "selection": {k: v for k, v in selection.items() if k != "inputs"},
+              "claim": "Synthetic planner known-facts or OCR/grounding/local-inventory component diagnostic only",
+              "end_to_end_accuracy": None, "qualified": False, "tiny_two_family_probe": True}
+    environment.dump(out / "scores.json", result)
+    return result
+
+
+class ProbeExpired(RuntimeError):
+    pass
+
+
+def paired_generation_probe(model, processor, cfg, args, remaining_wall_seconds):
+    out = args.out / "paired-probe"
+    out.mkdir()
+    inputs, selection = select_probe_inputs(cfg["task"], args.data_root, args.manifest)
+    environment.dump(out / "selected-inputs.json", selection)
+    if remaining_wall_seconds < cfg["heldout_generation_seconds"] + 45:
+        result = {"status": "not_run_budget", "selected_rows": len(inputs), "required_probe_seconds": 120,
+                  "remaining_wall_seconds": remaining_wall_seconds, "qualified": False,
+                  "followup": "Separately budgeted development evaluation; no automatic additional training run"}
+        environment.dump(out / "receipt.json", result)
+        return result
+    import torch
+    from transformers import LogitsProcessor
+    from trl.data_utils import prepare_multimodal_messages
+    started = time.monotonic()
+    previous_signal = signal.getsignal(signal.SIGALRM)
+    previous_alarm = signal.alarm(0)
+    def expired(*unused):
+        raise ProbeExpired("Paired owned development generation reached its120second allocation")
+    signal.signal(signal.SIGALRM, expired)
+    generation_budget = cfg["heldout_generation_seconds"] - 5
+    signal.alarm(generation_budget)
+    predictions = []
+    stopped = False
+    fatal_error = None
+    class FiniteScores(LogitsProcessor):
+        def __call__(self, input_ids, scores):
+            if bool(torch.isnan(scores).any()) or bool(torch.isposinf(scores).any()) or not bool(torch.isfinite(scores).any()):
+                raise RuntimeError("Nonfinite generation logits")
+            return scores
+    model.eval()
+    tokenizer = processor.tokenizer if hasattr(processor, "tokenizer") else processor
+    try:
+        for row in inputs:
+            for mode in ("base", "adapter"):
+                record = {key: row[key] for key in ("id", "group_id", "scene_family", "split", "language")}
+                record.update(mode=mode, status="not_run_budget", output="", enable_thinking=False,
+                              do_sample=False, max_new_tokens=256 if cfg["task"] == "router" else 512)
+                prediction_started = time.monotonic()
+                try:
+                    remaining = generation_budget - (time.monotonic() - started)
+                    if stopped or remaining < 2:
+                        continue
+                    if cfg["task"] == "router":
+                        batch = processor.apply_chat_template(row["prompt"], tokenize=True, add_generation_prompt=True,
+                                                              enable_thinking=False, return_dict=True, return_tensors="pt")
+                    else:
+                        from PIL import Image
+                        with Image.open(environment.safe_file(args.data_root, row["images"][0])) as image:
+                            messages = prepare_multimodal_messages(row["messages"], images=[image.convert("RGB")])
+                            batch = processor.apply_chat_template(messages, tokenize=True, add_generation_prompt=True,
+                                                                  enable_thinking=False, return_dict=True, return_tensors="pt")
+                    input_tokens = int(batch["input_ids"].shape[-1])
+                    if input_tokens > cfg["max_tokens"]:
+                        raise ValueError("Held-out source-only prompt exceeds frozen context cap")
+                    batch = {key: value.to("cuda:0") for key, value in batch.items()}
+                    context = model.disable_adapter() if mode == "base" else nullcontext()
+                    with context, torch.inference_mode():
+                        generated = model.generate(**batch, max_new_tokens=record["max_new_tokens"],
+                                                   do_sample=False, temperature=None, top_p=None, top_k=None,
+                                                   max_time=min(remaining - 1, 14), use_cache=True,
+                                                   logits_processor=[FiniteScores()],
+                                                   pad_token_id=tokenizer.pad_token_id)
+                    tokens = generated[0, input_tokens:]
+                    text = tokenizer.decode(tokens, skip_special_tokens=True)
+                    ended = bool(tokens.numel()) and int(tokens[-1]) == tokenizer.eos_token_id
+                    record.update(status="answered" if ended else "truncated", output=text,
+                                  input_tokens=input_tokens, generated_tokens=int(tokens.numel()))
+                except ProbeExpired as exc:
+                    stopped = True
+                    record.update(status="timed_out", error=str(exc))
+                except Exception as exc:
+                    record.update(status="failed", error_type=type(exc).__name__, error=str(exc))
+                    if isinstance(exc, torch.OutOfMemoryError):
+                        stopped = True
+                        fatal_error = "Out of memory during paired owned generation"
+                    elif "Nonfinite generation logits" in str(exc):
+                        stopped = True
+                        fatal_error = "Nonfinite logits during paired owned generation"
+                finally:
+                    record["elapsed_seconds"] = time.monotonic() - prediction_started
+                    predictions.append(record)
+    except ProbeExpired:
+        stopped = True
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous_signal)
+        if previous_alarm:
+            signal.alarm(max(1, previous_alarm - math.ceil(time.monotonic() - started)))
+    seen = {(row["mode"], row["id"]) for row in predictions}
+    for row in inputs:
+        for mode in ("base", "adapter"):
+            if (mode, row["id"]) not in seen:
+                predictions.append({**{key: row[key] for key in ("id", "group_id", "scene_family", "split", "language")},
+                                    "mode": mode, "status": "not_run_budget", "output": "", "elapsed_seconds": 0,
+                                    "enable_thinking": False, "do_sample": False,
+                                    "max_new_tokens": 256 if cfg["task"] == "router" else 512})
+    close_probe_predictions(out / "predictions.jsonl", out / "selected-inputs.json", predictions)
+    scored = grade_closed_probe(cfg["task"], args.data_root, args.manifest, out)
+    result = {"status": "completed" if not stopped else "closed_with_budget_or_runtime_failures", "attempts": len(predictions),
+              "elapsed_seconds": time.monotonic() - started, "aggregate": scored["aggregate"],
+              "prediction_closure_sha256": environment.digest(out / "predictions-closed.json"), "qualified": False}
+    if fatal_error:
+        result.update(status="failed_fatal_runtime", fatal_error=fatal_error)
+    environment.dump(out / "receipt.json", result)
+    if fatal_error:
+        raise RuntimeError(fatal_error + "; adapter and closed diagnostic attempts preserved")
+    return result
+
+
 def admit_only(args):
     """Exact-tokenizer/processor CPU preflight, without constructing any model."""
     environment.remote_guard()
@@ -551,9 +858,10 @@ def admit_only(args):
             entry = {"id": row["id"], "scene_family": row["scene_family"], "language": row["language"]}
             try:
                 if args.task == "router":
-                    prefix = tokenizer.apply_chat_template(row["prompt"], tokenize=True, add_generation_prompt=True, truncation=False)
+                    prefix = tokenizer.apply_chat_template(row["prompt"], tokenize=True, add_generation_prompt=True, truncation=False,
+                                                           **cfg["router_chat_template_kwargs"])
                     complete = tokenizer.apply_chat_template(row["prompt"] + row["completion"], tokenize=True,
-                                                             add_generation_prompt=False, truncation=False)
+                                                             add_generation_prompt=False, truncation=False, **cfg["router_chat_template_kwargs"])
                     if complete[:len(prefix)] != prefix or len(prefix) >= len(complete):
                         raise ValueError("Router native chat template does not preserve a nonempty completion prefix")
                     mask = [0] * len(prefix) + [1] * (len(complete) - len(prefix))
@@ -631,6 +939,16 @@ def make_trainer(cfg, model, processor, dataset, out, callback):
     return trainer
 
 
+def training_stop_reason(cfg, global_step, elapsed, smoke):
+    if smoke:
+        return "smoke_verified"
+    if global_step >= cfg["max_steps"]:
+        return "max_steps"
+    if elapsed >= cfg["soft_training_seconds"]:
+        return "time_budget"
+    return None
+
+
 def safety_callback(cfg, started, elapsed_before, binding, smoke, expected_resume_step=0):
     import torch
     from transformers import TrainerCallback
@@ -641,6 +959,7 @@ def safety_callback(cfg, started, elapsed_before, binding, smoke, expected_resum
             self.gradient_checks = 0
             self.maximum_reserved = 0
             self.resume_step_verified = False
+            self.stop_reason = None
 
         def memory(self):
             free, total = torch.cuda.mem_get_info(0)
@@ -671,7 +990,8 @@ def safety_callback(cfg, started, elapsed_before, binding, smoke, expected_resum
             due = time.monotonic() - self.last_save >= cfg["checkpoint_seconds"]
             if state.global_step == 1 or state.global_step >= cfg["max_steps"] or due:
                 control.should_save = True
-            if smoke or elapsed >= cfg["soft_training_seconds"]:
+            self.stop_reason = training_stop_reason(cfg, state.global_step, elapsed, smoke)
+            if self.stop_reason:
                 control.should_training_stop = True
                 control.should_save = True
             self.memory()
@@ -778,17 +1098,25 @@ def run(args):
         if not torch.allclose(torch.tensor(before), torch.tensor(after), rtol=1e-4, atol=1e-4):
             raise RuntimeError("Same-runtime adapter save/reload output parity failed")
         report["adapter_save_reload_parity"] = True
+        resumed_optimizer = False
+        stop_reason = "smoke_verified"
         if not args.smoke_only:
-            if elapsed_before + time.monotonic() - started >= cfg["soft_training_seconds"]:
-                raise BudgetExpired("Training deadline reached during setup/smoke; checkpoint retained")
-            report["training_started"] = True
-            trainer.train(resume_from_checkpoint=str(completed))
-            if trainer.state.global_step <= checkpoint_info["global_step"]:
-                raise RuntimeError("No optimizer step completed after full-state checkpoint resume")
-            completed = get_last_checkpoint(str(args.out / "checkpoints"))
-            checkpoint_info = checkpoint_binding(completed, binding)
-            if not callback.resume_step_verified:
-                raise RuntimeError("Full optimizer-state resume was not exercised")
+            remaining = cfg["job_wall_seconds"] - elapsed_before - (time.monotonic() - started)
+            if remaining < 120:
+                # Preserve a finite smoke adapter even when setup consumed the
+                # stage: it is partial evidence, never a successful resumed run.
+                stop_reason = "time_budget_before_resume"
+            else:
+                report["training_started"] = True
+                trainer.train(resume_from_checkpoint=str(completed))
+                if trainer.state.global_step <= checkpoint_info["global_step"]:
+                    raise RuntimeError("No optimizer step completed after full-state checkpoint resume")
+                completed = get_last_checkpoint(str(args.out / "checkpoints"))
+                checkpoint_info = checkpoint_binding(completed, binding)
+                if not callback.resume_step_verified or callback.gradient_checks < 1:
+                    raise RuntimeError("Full optimizer-state resume and finite-gradient step were not exercised")
+                resumed_optimizer = True
+                stop_reason = callback.stop_reason or "max_steps"
         export = args.out / ("smoke-adapter" if args.smoke_only else "adapter")
         if export.exists():
             raise ValueError("Adapter export already exists; immutable run required")
@@ -799,15 +1127,24 @@ def run(args):
                          "base_model_id": cfg["model_id"], "base_revision": cfg["revision"],
                          "base_model_receipt_sha256": report["model_receipt_sha256"], "binding_sha256": binding,
                          "data_admission": admission, "files": files, "qualified": False,
+                         "optimizer_steps": checkpoint_info["global_step"], "stop_reason": stop_reason,
+                         "optimizer_state_resume_exercised": resumed_optimizer,
                          "claim": "Executable synthetic floorplan adaptation; real-plan accuracy unmeasured"})
         if sum(p.stat().st_size for p in args.out.rglob("*") if p.is_file()) > 5 * 1024**3:
             raise RuntimeError("Training artifacts exceed the five-GiB output cap")
-        report.update(status="smoke_complete" if args.smoke_only else "completed", global_step=checkpoint_info["global_step"],
+        report.update(status="smoke_complete" if args.smoke_only else "completed" if resumed_optimizer else "partial_time_budget",
+                      stop_reason=stop_reason, full_epoch_or_convergence_claim=False, global_step=checkpoint_info["global_step"],
                       last_checkpoint=str(completed), final_checkpoint=checkpoint_info,
-                      optimizer_state_resume_exercised=not args.smoke_only,
+                      optimizer_state_resume_exercised=resumed_optimizer,
                       finite_gradient_checks_after_resume=callback.gradient_checks,
                       peak_reserved_bytes=torch.cuda.max_memory_reserved(0),
                       adapter_export_sha256=identity(files))
+        environment.dump(args.out / "training-receipt.json", report)
+        if not args.smoke_only and resumed_optimizer:
+            remaining = cfg["job_wall_seconds"] - elapsed_before - (time.monotonic() - started)
+            report["paired_owned_generation"] = paired_generation_probe(model, processor, cfg, args, remaining)
+        else:
+            report["paired_owned_generation"] = {"status": "not_run_without_resumed_training_proof", "qualified": False}
         return report
     except BaseException as exc:
         report.update(status="interrupted" if isinstance(exc, (KeyboardInterrupt, BudgetExpired)) else "failed",

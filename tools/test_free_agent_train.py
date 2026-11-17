@@ -3,6 +3,8 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import re
+import sys
+from types import SimpleNamespace
 
 import pytest
 from jsonschema.exceptions import ValidationError
@@ -201,7 +203,8 @@ def test_model_recipes_do_not_quantize_qwen35_or_train_vision_encoder():
     assert vision["quantization"] is None
     assert vision["freeze_visual"] and vision["freeze_projector"]
     assert vision["assistant_only_loss"] and not vision["bf16"]
-    assert vision["job_wall_seconds"] == 1800
+    assert vision["job_wall_seconds"] == 1560
+    assert vision["allocation_wall_seconds"] == 1800
     assert re.fullmatch(vision["target_modules"], "model.language_model.layers.0.linear_attn.in_proj_qkv")
     assert not re.fullmatch(vision["target_modules"], "model.visual.blocks.0.attn.q_proj")
 
@@ -271,6 +274,122 @@ def test_token_report_counts_entire_untruncated_distribution():
     report = train.token_distribution(list(range(1, 101)))
     assert report == {"count": 100, "min": 1, "p50": 50, "p90": 90, "p95": 95, "p99": 99, "max": 100}
     assert train.token_distribution([3000, 800, 1025])["max"] == 3000
+
+
+def test_router_training_projection_explicitly_disables_thinking_without_gold_leak(monkeypatch):
+    class Dataset:
+        @staticmethod
+        def from_list(rows):
+            return rows
+    monkeypatch.setitem(sys.modules, "datasets", SimpleNamespace(Dataset=Dataset, Image=None, Sequence=None))
+    row = {"prompt": [{"role": "user", "content": "Question source"}],
+           "completion": [{"role": "assistant", "content": "{}"}], "target": {"never": "copied outside completion"}}
+    projected = train.project_dataset("router", [row], Path("unused"))
+    assert projected[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert set(projected[0]) == {"prompt", "completion", "chat_template_kwargs"}
+    assert "chat_template_kwargs" not in row
+    assert train.config("router")["router_chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_soft_training_deadline_is_a_save_stop_not_an_exception():
+    cfg = train.config("vision")
+    assert train.training_stop_reason(cfg, 1, 10, True) == "smoke_verified"
+    assert train.training_stop_reason(cfg, 2, 1201, False) == "time_budget"
+    assert train.training_stop_reason(cfg, cfg["max_steps"], 500, False) == "max_steps"
+    assert train.training_stop_reason(cfg, 2, 100, False) is None
+
+
+def test_probe_uses_four_fixed_source_only_rows_with_conservative_group_caps(tmp_path):
+    rows, manifest, path = dataset_fixture(tmp_path)
+    for split in ("training_source_validation", "training_source_test"):
+        expanded = [{**deepcopy(rows[split]), "id": f"{split}-{suffix}"} for suffix in ("d", "b", "c", "a")]
+        relative = f"router/{split}.jsonl"
+        (tmp_path / relative).write_text("".join(json.dumps(row) + "\n" for row in expanded), encoding="utf-8")
+        manifest["files"][relative] = train.environment.digest(tmp_path / relative)
+    train.environment.dump(path, manifest)
+    public, selection = train.select_probe_inputs("router", tmp_path, path)
+    assert len(public) == 4 and selection["groups"] == 2
+    assert selection["split_counts"] == {"training_source_validation": 2, "training_source_test": 2}
+    assert all(row["id"].endswith(("-a", "-b")) for row in public)
+    assert all(not {"target", "completion", "expected", "source_facts"} & row.keys() for row in public)
+    assert all(turn["role"] in ("system", "user") for row in public for turn in row["prompt"])
+
+
+def test_visual_probe_strips_assistant_and_reserves_ocr_and_inventory_by_public_ids(tmp_path):
+    rows, manifest, path = dataset_fixture(tmp_path, "vision")
+    for split in ("training_source_validation", "training_source_test"):
+        expanded = [{**deepcopy(rows[split]), "id": f"{split}-{suffix}"} for suffix in ("inventory-00", "inventory-01", "visual-00", "visual-01")]
+        relative = f"vision/{split}.jsonl"
+        (tmp_path / relative).write_text("".join(json.dumps(row) + "\n" for row in expanded), encoding="utf-8")
+        manifest["files"][relative] = train.environment.digest(tmp_path / relative)
+    train.environment.dump(path, manifest)
+    public, selection = train.select_probe_inputs("vision", tmp_path, path)
+    assert len(public) == 4 and selection["groups"] == 2
+    assert sum("-visual-" in row["id"] for row in public) == 2
+    assert sum("-inventory-" in row["id"] for row in public) == 2
+    assert all(turn["role"] != "assistant" for row in public for turn in row["messages"])
+    assert all("target" not in row and "completion" not in row for row in public)
+
+
+def test_probe_rejoins_gold_only_after_immutable_prediction_closure(tmp_path):
+    rows, _, path = dataset_fixture(tmp_path)
+    public, selection = train.select_probe_inputs("router", tmp_path, path)
+    out = tmp_path / "probe"
+    out.mkdir()
+    train.environment.dump(out / "selected-inputs.json", selection)
+    with pytest.raises(FileNotFoundError):
+        train.grade_closed_probe("router", tmp_path, path, out)
+    predictions = []
+    gold = {row["id"]: row["target"] for row in rows.values()}
+    for index, case in enumerate(public):
+        for mode in ("base", "adapter"):
+            predictions.append({"id": case["id"], "mode": mode, "split": case["split"], "status": "answered",
+                                "output": "malformed" if mode == "adapter" and index == 0 else json.dumps(gold[case["id"]])})
+    train.close_probe_predictions(out / "predictions.jsonl", out / "selected-inputs.json", predictions)
+    score = train.grade_closed_probe("router", tmp_path, path, out)
+    assert score["aggregate"]["base"]["exact_targets"] == 2
+    assert score["aggregate"]["adapter"]["attempts"] == 2
+    assert score["aggregate"]["adapter"]["exact_targets"] == 1
+    assert score["qualified"] is False and score["end_to_end_accuracy"] is None
+    with pytest.raises(ValueError, match="immutable"):
+        train.close_probe_predictions(out / "predictions.jsonl", out / "selected-inputs.json", predictions)
+    (out / "predictions.jsonl").write_text("tampered")
+    with pytest.raises(ValueError, match="changed after closure"):
+        train.grade_closed_probe("router", tmp_path, path, out)
+
+
+def test_approximate_visual_boxes_receive_iou_credit_separate_from_exact_json():
+    from jsonschema import Draft202012Validator
+    expected = {"kind": "source_observation", "category": "text", "text": "104", "visibility": "fully_visible",
+                "bbox": [10, 10, 110, 110], "source_bbox": [20, 20, 120, 120]}
+    predicted = {**expected, "bbox": [11, 11, 110, 110]}
+    metrics = train.probe_case_metrics({"status": "answered", "output": json.dumps(predicted)}, expected, "vision", Draft202012Validator({"type": "object"}))
+    assert not metrics["exact_target"]
+    assert metrics["strict_json"] and metrics["schema_valid"] and metrics["text_exact"]
+    assert metrics["box_iou"] > 0.9 and metrics["box_match_iou50"]
+    assert metrics["status_correct"] and metrics["category"]
+    assert train.bbox_iou([0, 0, float("nan"), 10], [0, 0, 10, 10]) == 0
+
+
+def test_inventory_box_matching_is_one_to_one_and_count_consistency_is_reported():
+    from jsonschema import Draft202012Validator
+    expected = {"kind": "local_inventory", "category": "door", "count": 2, "coverage": "complete_procedural_source",
+                "objects": [{"category": "door", "bbox": [0, 0, 100, 100]}, {"category": "door", "bbox": [200, 200, 300, 300]}]}
+    predicted = {**expected, "objects": [expected["objects"][0]]}
+    metrics = train.probe_case_metrics({"status": "answered", "output": json.dumps(predicted)}, expected, "vision", Draft202012Validator({"type": "object"}))
+    assert metrics["count_exact"] and not metrics["count_consistent_with_objects"]
+    assert metrics["matched_objects"] == 1 and metrics["expected_objects"] == 2 and metrics["proposed_objects"] == 1
+
+
+def test_posttrain_probe_defers_without_model_access_when_stage_budget_is_short(tmp_path):
+    _, _, manifest = dataset_fixture(tmp_path)
+    out = tmp_path / "run"
+    out.mkdir()
+    args = SimpleNamespace(out=out, data_root=tmp_path, manifest=manifest)
+    result = train.paired_generation_probe(None, None, train.config("router"), args, remaining_wall_seconds=100)
+    assert result["status"] == "not_run_budget"
+    assert (out / "paired-probe/selected-inputs.json").is_file()
+    assert not (out / "paired-probe/predictions.jsonl").exists()
 
 
 def test_actual_tensor_mask_excludes_prompt_image_padding_and_requires_end_turn():
