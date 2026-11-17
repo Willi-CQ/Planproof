@@ -68,7 +68,13 @@ def helpers():
                 *mounted('qualification-source/source/tools/qualification_remote.py')]
     path=next((p for p in candidates if p.is_file()),None)
     if path is None:
-        raise FileNotFoundError('Committed qualification_remote.py helper is missing')
+        archives=mounted('qualification-source.zip')
+        if not archives:
+            raise FileNotFoundError('Committed qualification_remote.py helper is missing')
+        with zipfile.ZipFile(archives[0]) as archive:
+            code=archive.read('source/tools/qualification_remote.py')
+        path=Path(tempfile.mkdtemp(prefix='development-helper-'))/'qualification_remote.py'
+        path.write_bytes(code)
     return load_module(path,'qualification_development_helpers')
 
 
@@ -394,8 +400,8 @@ def main():
     receipt={'schema':'planproof-qualification-development-v1','started_at':datetime.now(timezone.utc).isoformat(),
              'qualified':False,'training':False,'hosted_calls':0,'new_paid_eur':0,
              'final_inference_performed':False,'final_manifest_opened':False,'stages':{},'predictions_closed':False}
-    helper=helpers()
     try:
+        helper=helpers()
         receipt['protocol_checks']=self_checks()
         helper.clean_credentials()
         paths=mounted('qualification-results/development-draft.json','notebooks')
