@@ -143,6 +143,7 @@ def read_projection(root):
     if not shards or len({s.get("file") for s in shards}) != len(shards):
         raise ValueError("Reference projection shards missing or duplicated")
     rows = []
+    raw_rows = 0
     for shard in shards:
         name = shard["file"]
         if PurePosixPath(name).name != name or not re.fullmatch(r"reference-source-[0-9]+\.jsonl", name):
@@ -156,15 +157,17 @@ def read_projection(root):
         for line in payload.decode("utf-8-sig").splitlines():
             if not line.strip():
                 continue
+            raw_rows += 1
             original = json.loads(line)
             row = project_question(original, already_projected=True)
             if row:
                 rows.append(row)
     expected = receipt.get("rows", receipt.get("reference_rows"))
-    if expected is not None and expected != len(rows):
+    if expected is not None and expected != raw_rows:
         raise ValueError("Reference projection row count changed")
     return rows, {"selection": "hash-bound source-only projection of exact reference file",
                   "original_reference_sha256": REFERENCE_SHA256, "projected_rows": len(rows),
+                  "reference_projection_rows_seen": raw_rows, "filtered_source_metadata_rows": raw_rows - len(rows),
                   "projection_receipt_sha256": digest(receipt_path.read_bytes()), "shards": shards,
                   "use_policy": "evaluation_reference_only_no_training_or_tuning", "answer_keys_retained": False}
 

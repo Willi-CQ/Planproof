@@ -82,6 +82,19 @@ def test_exact_reference_projection_pin_and_payload_hash(tmp_path):
         read_projection(tmp_path)
 
 
+def test_projection_receipt_counts_raw_rows_before_conservative_filter(tmp_path):
+    row, path, receipt = projected_input(tmp_path)
+    filtered = {**row, "path": "data/a-final-plan.pdf"}
+    path.write_text(json.dumps(row) + "\n" + json.dumps(filtered) + "\n")
+    receipt["rows"] = 2
+    receipt["shards"][0]["sha256"] = digest(path.read_bytes())
+    (tmp_path / "reference-projection-receipt.json").write_text(json.dumps(receipt))
+    rows, selection = read_projection(tmp_path)
+    assert rows == [row]
+    assert selection["reference_projection_rows_seen"] == 2
+    assert selection["filtered_source_metadata_rows"] == 1
+
+
 def test_oversized_member_rejected_before_payload_read():
     info = zipfile.ZipInfo("junction-dataset/data/a.png")
     info.file_size, info.compress_size = FILE_LIMIT + 1, 1
