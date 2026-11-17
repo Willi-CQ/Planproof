@@ -187,7 +187,7 @@ def guard_plan(question,scene,plan,unit=None):
         # These conditions require explicit source predicates which this compact
         # adapter does not implement. Reject in every wording, not only how-many.
         unresolved=EXCLUSION.search(normalized) or SCOPE_WORDS.search(normalized) or re.search(
-            r'\b(?:main|entrance|front|leaf|leaves|largest|smallest|upstairs|downstairs|outdoor|indoor|fire doors|external|internal|red|blue|green|wide|narrow|at least|at most|wider|taller|higher|lower)\b',normalized)
+            r'\b(?:main|entrance|front|leaf|leaves|largest|smallest|upstairs|downstairs|outdoor|indoor|fire doors|external|internal|red|blue|green|wide|narrow|at least|at most|wider|taller|higher|lower|entire building|whole building|entire project|whole project)\b',normalized)
         independent=count_plan(question,scene,unit)
         if unresolved and independent is None:
             raise ValueError('Unresolved conditions cannot become a whole-page count')

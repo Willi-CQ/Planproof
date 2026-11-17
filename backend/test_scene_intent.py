@@ -105,6 +105,8 @@ def test_gguf_call_translation_preserves_original_operation_boundary():
         translate_raster_call(raster_call(targets=['window','window']),'Count windows',scene)
     with pytest.raises(ValueError):
         translate_raster_call({**raster_call(),'answer':10},'Count windows',scene)
+    with pytest.raises(ValueError):
+        translate_raster_call(raster_call(targets=['floor']),'How many floors does the entire building have?',scene)
 
 
 def test_gguf_request_uses_native_turn_tokens_and_original_raster_schema_order():
