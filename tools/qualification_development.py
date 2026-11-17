@@ -270,6 +270,8 @@ def child(args):
                 ids=set((computation or {}).get('object_ids',[]))
                 row.update(status='completed',answer=result.get('answer'),computation=computation,
                            compiler_origin=result.get('compiler_origin','baseline_rule_or_unresolved'),
+                           compiler_diagnostics=result.get('compiler_diagnostics'),
+                           execution_diagnostics=result.get('execution_diagnostics'),
                            local_compiler_calls=result.get('local_compiler_calls',0),
                            stop_reason=result.get('stop_reason'),scene=result.get('scene'),
                            scene_proof={'source_sha256':scene.source_sha256,'revision':scene.revision,
