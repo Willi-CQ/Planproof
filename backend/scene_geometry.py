@@ -41,11 +41,18 @@ def _same(a, b):
 
 def _path_rings(path):
     rings, current = [], []
+    def close(points, final=False):
+        if not _same(points[0], points[-1]):
+            if not (final and path.get('closePath')) and 'f' not in path.get('type', ''):
+                return None
+            points = [*points, points[0]]
+        return points
     for item in path['items']:
         kind = item[0]
         if kind in ('re', 'qu'):
             if current:
-                if not _same(current[0], current[-1]):
+                current = close(current)
+                if current is None:
                     return []
                 rings.append(current)
                 current = []
@@ -58,7 +65,8 @@ def _path_rings(path):
         elif kind == 'l':
             first, last = tuple(item[1]), tuple(item[2])
             if current and not _same(current[-1], first):
-                if not _same(current[0], current[-1]):
+                current = close(current)
+                if current is None:
                     return []
                 rings.append(current)
                 current = []
@@ -68,10 +76,9 @@ def _path_rings(path):
         else:
             return []
     if current:
-        if not _same(current[0], current[-1]):
-            if not path.get('closePath') and 'f' not in path.get('type', ''):
-                return []
-            current.append(current[0])
+        current = close(current, final=True)
+        if current is None:
+            return []
         rings.append(current)
     return rings
 
@@ -91,6 +98,13 @@ def _canonical_shape(ring, matrix, page):
     return shape
 
 
+class BoundaryRegions(list):
+    """Complete explicit paths, with bounded fallback availability recorded."""
+    def __init__(self):
+        super().__init__()
+        self.diagnostics = []
+
+
 def boundary_regions(page):
     """Return bounded, deduplicated original-file polygon proposals.
 
@@ -102,16 +116,25 @@ def boundary_regions(page):
     with pymupdf.open(stream=page.pdf_bytes, filetype='pdf') as doc:
         pdf = doc[page.page_index]
         matrix = transform(page, pdf)
-        paths = pdf.get_drawings()
+        paths = pdf.get_drawings(extended=True)
         if len(paths) > BOUNDARY_LIMITS['paths']:
             raise BoundaryBudgetExceeded('paths', len(paths))
-        shapes, segments = [], []
+        shapes, segments, clips = [], [], []
         for path in paths:
+            level = path.get('level', 0)
+            clips = [clip for clip in clips if clip < level]
+            if path.get('type') == 'clip':
+                clips.append(level)
+                continue
+            if path.get('type') == 'group' or clips:
+                continue  # Clipped painted paths are not full source enclosures.
             opacity = path.get('fill_opacity') if 'f' in path.get('type', '') else path.get('stroke_opacity')
             if not isinstance(opacity, (float, int)) or opacity <= 0:
                 continue
             rings = _path_rings(path)
             members = [shape for ring in rings if (shape := _canonical_shape(ring, matrix, page)) is not None]
+            if rings and len(members) != len(rings):
+                continue  # A clipped/invalid component cannot erase a possible hole.
             nested = any(shape is not other and (shape.covers(other) or other.covers(shape))
                          for shape in members for other in members)
             # Our scene polygon field is a single ring: retaining only the
@@ -122,6 +145,8 @@ def boundary_regions(page):
                 shapes.append((shape, 'explicit closed PDF path'))
             if nested:
                 continue
+            if any(item[0] not in ('l', 're', 'qu') for item in path['items']):
+                continue  # Never polygonize the straight fragments of a curved path.
             if 's' in path.get('type', ''):
                 for item in path['items']:
                     if item[0] != 'l':
@@ -129,16 +154,19 @@ def boundary_regions(page):
                     first, last = item[1] * matrix, item[2] * matrix
                     if first != last and all(0 <= p.x <= page.width and 0 <= p.y <= page.height for p in (first, last)):
                         segments.append(LineString([(first.x, first.y), (last.x, last.y)]))
+        diagnostics = []
         if len(segments) > BOUNDARY_LIMITS['segments']:
-            raise BoundaryBudgetExceeded('segments', len(segments))
-        if segments:
+            diagnostics.append(BoundaryBudgetExceeded('segments', len(segments)).diagnostic())
+        elif segments:
             faces = list(polygonize(unary_union(segments)))
             if len(faces) > BOUNDARY_LIMITS['faces']:
-                raise BoundaryBudgetExceeded('faces', len(faces))
+                diagnostics.append(BoundaryBudgetExceeded('faces', len(faces)).diagnostic())
+                faces = []
             for shape in faces:
                 if not shape.interiors and shape.is_valid and 16 < shape.area < page.width * page.height * .98:
                     shapes.append((shape, 'closed face from explicit PDF line segments'))
-        result, seen = [], set()
+        result, seen = BoundaryRegions(), set()
+        result.diagnostics = diagnostics
         for shape, basis in shapes:
             key = tuple(round(value, 4) for point in shape.normalize().exterior.coords for value in point)
             if key in seen:

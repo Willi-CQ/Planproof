@@ -26,20 +26,35 @@ def areas(text):
     return list(AREA.finditer(normalized(text)))
 
 
+def printed_area_basis(text):
+    """Source words on the measurement line, never inferred from room geometry."""
+    text = normalized(text).casefold()
+    net = bool(re.search(r'\b(?:net|netto|nette|nettonutzfl[aä]che|nutzfl[aä]che)\b', text))
+    gross = bool(re.search(r'\b(?:gross|brutto|brute|bruttogrundfl[aä]che)\b', text))
+    return 'net' if net and not gross else 'gross' if gross and not net else 'generic'
+
+
 def _center(fact):
     return Point((fact.bbox[0] + fact.bbox[2]) / 2, (fact.bbox[1] + fact.bbox[3]) / 2)
 
 
 def _regions(page, scene):
-    candidates = list(getattr(page, 'vector_regions', ()))
+    candidates = []
     try:
-        candidates.extend(boundary_regions(page))
+        native = boundary_regions(page)
+        candidates.extend(native)
+        for diagnostic in getattr(native, 'diagnostics', ()):
+            scene.warnings.append('Native boundary fallback unavailable; explicit paths retained: ' + json.dumps(diagnostic, sort_keys=True))
     except BoundaryBudgetExceeded as exc:
         scene.warnings.append('Native boundary extraction unavailable: ' + json.dumps(exc.diagnostic(), sort_keys=True))
     except (RuntimeError, ValueError, TypeError, OverflowError, ShapelyError) as exc:
         diagnostic = {'schema': 'planproof-native-boundary-diagnostic-v1', 'status': 'unavailable',
                       'reason_code': 'native_boundary_geometry_error', 'error_type': type(exc).__name__}
         scene.warnings.append('Native boundary extraction unavailable: ' + json.dumps(diagnostic, sort_keys=True))
+    # Original bytes supersede cached legacy fill proposals: they do not retain
+    # clipping scope or all path components. Never restore them after a refusal.
+    if not getattr(page, 'pdf_bytes', b''):
+        candidates.extend(getattr(page, 'vector_regions', ()))
     result, seen = [], set()
     for region in candidates:
         polygon = [[x * page.width / 1000, y * page.height / 1000] for x, y in region['polygon']]
@@ -133,6 +148,7 @@ def read_rooms(page, scene, spans):
             area = float(printed[0][1][1].replace(',', '.'))
             quantities['m2'] = area if printed[0][1][2].lower().startswith('m') else area / 10.76391041671
             attributes['quantity_basis'] = 'Explicit unit-bearing area printed inside the selected enclosure'
+            attributes['area_basis'] = printed_area_basis(printed[0][0].label)
         elif printed:
             attributes['quantity_ambiguous'] = True
         label = _name(local, anchor)

@@ -13,7 +13,8 @@ from shapely.geometry import Polygon
 
 from scene_contracts import Coverage, DrawingScene, Fact, fingerprint, object_id
 from scene_native import dimension_lines, tables, visible_lines
-from scene_native_rooms import areas, assign_membership, read_rooms
+from scene_native_rooms import areas, assign_membership, printed_area_basis, read_rooms
+from scene_scale import declared_scale_areas
 
 VERSION = "scene-readers-2"
 
@@ -30,7 +31,7 @@ def recipe(model_specs=(), structural=False):
             raise ValueError('Model does not match its serving specification hash')
         specs.append({"spec_sha256": fingerprint(body), "weights_sha256": digest(weights)})
     result = {"reader": VERSION, "models": specs, "structural": bool(structural),
-              "implementation_sha256":fingerprint({name:digest(Path(__file__).with_name(name)) for name in ('scene_readers.py','scene_native.py','scene_refinement.py','scene_geometry.py','scene_native_rooms.py','scene_ocr.py')})}
+              "implementation_sha256":fingerprint({name:digest(Path(__file__).with_name(name)) for name in ('scene_readers.py','scene_native.py','scene_refinement.py','scene_geometry.py','scene_native_rooms.py','scene_ocr.py','scene_scale.py')})}
     from scene_ocr import recipe as ocr_recipe
     result['ocr'] = ocr_recipe()
     if structural:
@@ -164,11 +165,13 @@ def native(page, scene):
                                       category="table_cell", bbox=cell["bbox"], label=cell["label"],
                                       quantities=quantity,
                                       method="printed", reader="native-pdf-table",
-                                      attributes={"row": cell["row"], "column": cell["column"]}))
+                                      attributes={"row": cell["row"], "column": cell["column"],
+                                                  **({'area_basis': printed_area_basis(cell['label'])} if quantity else {})}))
     except (RuntimeError, ValueError):
         scene.warnings.append("Native table extraction unavailable")
     read_rooms(page, scene, spans)
     rectangular_dimensions(page,scene,spans)
+    declared_scale_areas(page, scene, spans)
 
 
 def rectangular_dimensions(page,scene,spans):
@@ -182,7 +185,7 @@ def rectangular_dimensions(page,scene,spans):
     if len(measurements)<2:
         return
     lines=dimension_lines(page)
-    for room in [o for o in scene.objects if o.category=='room' and not o.quantities and o.polygon]:
+    for room in [o for o in scene.objects if o.category=='room' and not o.quantities and o.polygon and not o.attributes.get('quantity_ambiguous')]:
         shape=Polygon(room.polygon)
         x0,y0,x1,y1=room.bbox
         width,height=x1-x0,y1-y0
@@ -212,6 +215,7 @@ def rectangular_dimensions(page,scene,spans):
             vs,vv=next(iter(v.values()))
             room.quantities['m2']=hv*vv
             room.method='geometry'
+            room.attributes['area_basis']='derived'
             room.evidence_ids=list(dict.fromkeys([*room.evidence_ids,hs.id,vs.id]))
             room.attributes['quantity_basis']='Product of two unit-bearing printed dimensions on matching rectangular side segments'
 

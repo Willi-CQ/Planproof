@@ -354,7 +354,7 @@ def test_native_boundary_budget_refusal_identifies_fixed_limit_and_observed_coun
         shape = Polygon([[1, 1], [99, 1], [99, 99], [1, 99]])
         monkeypatch.setattr(scene_geometry, 'polygonize', lambda *unused: [shape] * observed)
     pdf = SimpleNamespace(rect=pymupdf.Rect(0, 0, 100, 100), rotation_matrix=pymupdf.Matrix(1, 1),
-                          get_drawings=lambda: paths)
+                          get_drawings=lambda **kwargs: paths)
     class Document:
         def __enter__(self):
             return self
@@ -364,9 +364,14 @@ def test_native_boundary_budget_refusal_identifies_fixed_limit_and_observed_coun
             return pdf
     monkeypatch.setattr(scene_geometry.pymupdf, 'open', lambda *args, **kwargs: Document())
     page = SimpleNamespace(pdf_bytes=b'Synthetic boundary budget fixture', page_index=0, width=100, height=100)
-    with pytest.raises(BoundaryBudgetExceeded) as raised:
-        boundary_regions(page)
-    diagnostic = raised.value.diagnostic()
+    if resource == 'paths':
+        with pytest.raises(BoundaryBudgetExceeded) as raised:
+            boundary_regions(page)
+        diagnostic = raised.value.diagnostic()
+    else:
+        result = boundary_regions(page)
+        assert result == []  # Only a single open stroke was provided.
+        diagnostic = result.diagnostics[0]
     assert diagnostic['resource'] == resource and diagnostic['observed'] == observed
     assert diagnostic['limit'] == BOUNDARY_LIMITS[resource]
     assert diagnostic['reason_code'] == 'native_boundary_' + resource + '_budget_exceeded'
