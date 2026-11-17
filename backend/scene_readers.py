@@ -93,6 +93,8 @@ def build_scene(page, page_index, config, model_specs=(), detector=None, structu
 
 def native(page, scene):
     spans = []
+    span_ids = set()
+    object_ids = {fact.id for fact in scene.objects}
     try:
         visible = visible_lines(page)
     except (RuntimeError, ValueError, TypeError, OverflowError) as exc:
@@ -122,16 +124,34 @@ def native(page, scene):
         # OCR provenance is explicit even though the source marks are printed.
         reader = ocr.get('reader', 'local-ocr') if line.get('ocr') else 'native-pdf'
         attributes = {'ocr_proposal': True} if line.get('ocr') else {}
+        for flag in ('text_truncated', 'source_clipped'):
+            if line.get(flag):
+                attributes[flag] = True
         if line.get('confidence') is not None:
             attributes['ocr_confidence'] = line['confidence']
         box = [v * (page.width if i % 2 == 0 else page.height) / 1000 for i, v in enumerate(line["bbox"])]
         fact = Fact(id=object_id(reader, "text", box, line["text"]), category="text", bbox=box,
                     label=line["text"], method="printed", reader=reader, attributes=attributes, evidence_ids=['page'])
-        if fact.id not in {s.id for s in spans}:
+        if fact.id not in span_ids:
             scene.objects.append(fact)
             spans.append(fact)
+            span_ids.add(fact.id)
+            object_ids.add(fact.id)
+        if not line.get('ocr'):
+            for word in line.get('words', []):
+                word_box = [value * (page.width if index % 2 == 0 else page.height) / 1000
+                            for index, value in enumerate(word['bbox'])]
+                word_fact = Fact(id=object_id('pdf-word', 'text_word', word_box, word['text']), category='text_word',
+                                 bbox=word_box, label=word['text'], method='printed', reader='native-pdf-word',
+                                 evidence_ids=[fact.id, 'page'], attributes={'source_span_id': fact.id})
+                if word_fact.id not in object_ids:
+                    scene.objects.append(word_fact)
+                    object_ids.add(word_fact.id)
     if visible:
         scene.coverage.append(Coverage(category="text", status="partial", reader="native-pdf", reason="Visible PDF text layer only; text embedded in raster images may be absent"))
+    if any(fact.category == 'text_word' for fact in scene.objects):
+        scene.coverage.append(Coverage(category='text_word', status='partial', reader='native-pdf-word',
+                                       reason='Visible native trace words only; not a complete OCR or all-page text claim'))
     try:
         for cell in tables(page,visible):
             quantity={}

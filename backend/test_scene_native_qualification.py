@@ -155,6 +155,36 @@ def test_distant_unit_does_not_convert_a_room_number_into_area():
     assert not any(fact.quantities for fact in result.objects if fact.category == 'room')
 
 
+@pytest.mark.parametrize('rotation', [0, 90, 180, 270])
+def test_native_words_preserve_tight_region_reading_across_same_baseline_gaps_and_frames(rotation):
+    def draw(pdf):
+        pdf.draw_rect([20, 30, 260, 210], color=(0, 0, 0), width=.8)
+        writer = pymupdf.TextWriter(pdf.rect)
+        writer.append((50, 80), '2.09')
+        writer.append((180, 80), 'NOTES')
+        writer.write_text(pdf)
+        pdf.insert_text((50, 105), 'Reduit')
+        pdf.insert_text((50, 130), '12.5')
+        pdf.insert_text((76, 130), 'm2')
+    page = pdf_page(draw, rotate=rotation, crop=pymupdf.Rect(10, 20, 270, 220))
+    result = build_scene(page, 0, recipe())
+    words = [fact for fact in result.objects if fact.category == 'text_word']
+    token = next(fact for fact in words if fact.label == '2.09')
+    other = next(fact for fact in words if fact.label == 'NOTES')
+    assert token.id != other.id and token.evidence_ids[-1] == 'page'
+    parent = next(fact for fact in result.objects if fact.id == token.attributes['source_span_id'])
+    assert parent.category == 'text' and parent.id in token.evidence_ids
+    region = [value * 1000 / (page.width if index % 2 == 0 else page.height) for index, value in enumerate(token.bbox)]
+    region = [max(0, region[0] - .1), max(0, region[1] - .1), min(1000, region[2] + .1), min(1000, region[3] + .1)]
+    plan = QueryPlan.model_validate({'queries': {'q': {'operation': 'select', 'selection': {
+        'category': 'text_word', 'ids': [token.id], 'normalized_bbox': region}}}, 'unit': 'text'})
+    calculation = execute(result, plan)
+    assert calculation['value'] == '2.09' and other.id not in calculation['object_ids']
+    assert execute(result, numbered_area('2.09'))['value'] == 12.5
+    assert next(row for row in result.coverage if row.category == 'text_word').status == 'partial'
+    assert result.source_sha256 == page.source_sha256
+
+
 def test_multiple_room_numbers_inside_one_boundary_do_not_get_shared_quantity():
     def draw(pdf):
         printed_room(pdf)

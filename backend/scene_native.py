@@ -11,6 +11,48 @@ from shapely.geometry import box as shape_box
 from shapely.strtree import STRtree
 
 
+def _character_runs(chars, direction, size, words=False):
+    """Split real whitespace/position gaps without guessing characters."""
+    dx, dy = direction
+    runs, current = [], []
+    for char in chars:
+        if words and chr(char[0]).isspace():
+            if current:
+                runs.append(current)
+                current = []
+            continue
+        if current:
+            previous = current[-1]
+            x0, y0, x1, y1 = previous[3]
+            tail = max(x * dx + y * dy for x, y in ((x0, y0), (x0, y1), (x1, y0), (x1, y1)))
+            gap = char[2][0] * dx + char[2][1] * dy - tail
+            backwards = (char[2][0] - previous[2][0]) * dx + (char[2][1] - previous[2][1]) * dy
+            if gap > max(1, size * (.45 if words else 1.5)) or backwards < -size:
+                runs.append(current)
+                current = []
+        current.append(char)
+    if current:
+        runs.append(current)
+    return runs
+
+
+def _word_lines(page, chars, matrix, direction, size, raster):
+    words = []
+    for run in _character_runs(chars, direction, size, words=True):
+        text = ''.join(chr(char[0]) for char in run).strip()
+        original = pymupdf.Rect(run[0][3])
+        for char in run[1:]:
+            original |= pymupdf.Rect(char[3])
+        rect = original * matrix
+        if text and 0 <= rect.x0 < rect.x1 <= page.width and 0 <= rect.y0 < rect.y1 <= page.height:
+            crop = raster.crop((math.floor(rect.x0), math.floor(rect.y0), math.ceil(rect.x1), math.ceil(rect.y1)))
+            if max(high - low for low, high in crop.getextrema()) < 4:
+                continue
+            words.append({'text': text, 'bbox': [value * 1000 / (page.width if index % 2 == 0 else page.height)
+                                               for index, value in enumerate(rect)]})
+    return words
+
+
 def _quantity_lines(page, lines):
     """Join only spatially adjacent numeric/unit glyph spans, not room prose."""
     used, result = set(), []
@@ -47,6 +89,9 @@ def _quantity_lines(page, lines):
         other_index, other, target, unit = choices[0]
         union = [min(bounds[0], target[0]), min(bounds[1], target[1]), max(bounds[2], target[2]), max(bounds[3], target[3])]
         result.append({**line, 'text': text + ('' if squared else ' ') + unit,
+                       'words': [*line.get('words', []), *other.get('words', [])],
+                       'text_truncated': bool(line.get('text_truncated') or other.get('text_truncated')),
+                       'source_clipped': bool(line.get('source_clipped') or other.get('source_clipped')),
                        'bbox': [v * 1000 / (page.width if i % 2 == 0 else page.height) for i, v in enumerate(union)]})
         used.update((index, other_index))
     return tuple([line for index, line in enumerate(lines) if index not in used] + result)
@@ -84,7 +129,9 @@ def visible_lines(page):
                 if char[0] >= 0:
                     baseline=round(-dy*char[2][0]+dx*char[2][1],2)
                     groups.setdefault(baseline,[]).append(char)
-            for chars in groups.values():
+            size = max(1, float(span.get('size') or 1))
+            runs = [run for chars in groups.values() for run in _character_runs(chars, (dx, dy), size)]
+            for chars in runs:
                 text=''.join(chr(c[0]) for c in chars).strip()
                 original=pymupdf.Rect(chars[0][3])
                 for char in chars[1:]:
@@ -109,7 +156,10 @@ def visible_lines(page):
                     crop=raster.crop((math.floor(box[0]),math.floor(box[1]),math.ceil(box[2]),math.ceil(box[3])))
                     if max(high-low for low,high in crop.getextrema())<4:
                         continue  # White-on-white and other flat, invisible text.
-                    lines.append({"text": text[:1000], "bbox": [v * 1000 / (page.width if i % 2 == 0 else page.height) for i, v in enumerate(box)], "visible": True})
+                    lines.append({"text": text[:1000], "bbox": [v * 1000 / (page.width if i % 2 == 0 else page.height) for i, v in enumerate(box)],
+                                  "visible": True, 'words': _word_lines(page, chars, matrix, (dx, dy), size, raster),
+                                  'text_truncated': len(text) > 1000,
+                                  'source_clipped': not (0 <= rect.x0 < rect.x1 <= page.width and 0 <= rect.y0 < rect.y1 <= page.height)})
         # Rendering modes can duplicate text, including separate fill/stroke
         # spans. Deduplicate only coincident text, never two real repeated labels.
         unique = []
