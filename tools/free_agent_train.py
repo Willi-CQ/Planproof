@@ -597,6 +597,110 @@ def project_dataset(task, rows, root, processor=None):
     return Dataset.from_list(projected).cast_column("images", Sequence(Image()))
 
 
+def parameter_inventory(model):
+    parameters = list(model.named_parameters())
+    return {"parameter_dtypes": dict(Counter(str(p.dtype) for _, p in parameters)),
+            "trainable_parameter_dtypes": dict(Counter(str(p.dtype) for _, p in parameters if p.requires_grad)),
+            "frozen_parameter_dtypes": dict(Counter(str(p.dtype) for _, p in parameters if not p.requires_grad)),
+            "trainable_tensors": sum(p.requires_grad for _, p in parameters),
+            "trainable_parameters": sum(p.numel() for _, p in parameters if p.requires_grad)}
+
+
+def allowed_adapter_parameters(model):
+    values = {name: p for name, p in model.named_parameters() if p.requires_grad}
+    if not values or any("lora_" not in name or "visual" in name or "merger" in name for name in values):
+        raise RuntimeError("Only previously admitted decoder LoRA adapters may be trainable")
+    return values
+
+
+def snapshot_adapter_masters(model):
+    """Keep original FP32 values across the upstream unconditional BF16 cast."""
+    import torch
+    return {name: parameter.detach().to(dtype=torch.float32, device="cpu").clone()
+            for name, parameter in assert_fp32_adapter_masters(model).items()}
+
+
+def restore_adapter_masters(model, snapshot):
+    import torch
+    parameters = allowed_adapter_parameters(model)
+    if parameters.keys() != snapshot.keys():
+        raise RuntimeError("Trainer changed the admitted trainable adapter set")
+    changed = []
+    for name, parameter in parameters.items():
+        original = snapshot[name]
+        if parameter.dtype != torch.float32 or not torch.equal(parameter.detach().cpu(), original):
+            parameter.data = original.to(device=parameter.device, dtype=torch.float32).clone()
+            changed.append(name)
+        if not torch.equal(parameter.detach().cpu(), original):
+            raise RuntimeError("FP32 adapter master values were not restored exactly")
+    assert_fp32_adapter_masters(model)
+    return {"changed_trainable_tensors": len(changed), "changed_examples": changed[:12],
+            "master_dtype": "torch.float32", "original_master_values_preserved": True,
+            "frozen_base_parameters_cast": False}
+
+
+def assert_fp32_adapter_masters(model):
+    import torch
+    parameters = allowed_adapter_parameters(model)
+    wrong = [name for name, p in parameters.items() if p.dtype != torch.float32]
+    if wrong:
+        raise RuntimeError("FP16 AMP requires FP32 LoRA master parameters; invalid tensors: " + ", ".join(wrong[:8]))
+    return parameters
+
+
+def gradient_inventory(model, *, scale=None, stage="unspecified"):
+    """Separate missing, zero and nonfinite gradients without masking the fault."""
+    import torch
+    parameters = allowed_adapter_parameters(model)
+    counts = Counter()
+    examples = {"missing": [], "nonfinite": [], "non_fp32": []}
+    types = Counter()
+    nonzero = 0
+    for name, parameter in parameters.items():
+        grad = parameter.grad
+        if grad is None:
+            counts["missing_tensors"] += 1
+            if len(examples["missing"]) < 8:
+                examples["missing"].append(name)
+            continue
+        value = grad.detach()
+        counts["present_tensors"] += 1
+        types[str(value.dtype)] += 1
+        if value.dtype != torch.float32:
+            counts["non_fp32_tensors"] += 1
+            if len(examples["non_fp32"]) < 8:
+                examples["non_fp32"].append(name)
+        if value.dtype == torch.bfloat16:
+            counts["bf16_tensors"] += 1
+        finite = bool(torch.isfinite(value).all())
+        counts["finite_tensors" if finite else "nonfinite_tensors"] += 1
+        if not finite:
+            counts["nan_elements"] += int(torch.isnan(value).sum().item())
+            counts["infinite_elements"] += int(torch.isinf(value).sum().item())
+            if len(examples["nonfinite"]) < 8:
+                examples["nonfinite"].append(name)
+        if bool((value != 0).any()):
+            nonzero += 1
+        else:
+            counts["zero_tensors"] += 1
+    return {"stage": stage, "parameter_inventory": parameter_inventory(model), "gradient_dtypes": dict(types),
+            **{name: counts[name] for name in ("present_tensors", "missing_tensors", "finite_tensors", "nonfinite_tensors",
+                                               "non_fp32_tensors", "bf16_tensors", "nan_elements", "infinite_elements", "zero_tensors")},
+            "nonzero_tensors": nonzero, "examples": examples, "grad_scaler_scale": scale,
+            "overflow_cause_proven": False}
+
+
+def validate_gradient_inventory(inventory):
+    if inventory["non_fp32_tensors"]:
+        raise RuntimeError("Non-FP32 adapter gradients before optimizer: " + json.dumps(inventory, allow_nan=False))
+    if not inventory["present_tensors"]:
+        raise RuntimeError("Absent adapter gradients: " + json.dumps(inventory, allow_nan=False))
+    if inventory["nonfinite_tensors"]:
+        raise RuntimeError("Nonfinite adapter gradients: " + json.dumps(inventory, allow_nan=False))
+    if not inventory["nonzero_tensors"]:
+        raise RuntimeError("All adapter gradients are zero: " + json.dumps(inventory, allow_nan=False))
+
+
 def load_training_model(cfg, model_root, checkpoint=None):
     import torch
     from peft import LoraConfig, PeftModel, get_peft_model, prepare_model_for_kbit_training
@@ -1198,11 +1302,40 @@ def admit_only(args):
         environment.dump(args.out / "cpu-admission.json", result)
 
 
-def make_trainer(cfg, model, processor, dataset, out, callback):
+def make_trainer(cfg, model, processor, dataset, out, callback, *, cpu_fixture=False):
     import torch
     from trl import SFTConfig, SFTTrainer
 
+    out = Path(out)
+    masters = snapshot_adapter_masters(model)
+    audit = {"before_trainer": parameter_inventory(model), "upstream_policy": "trl-1.15-unconditional-quantized-trainable-bf16",
+             "restoration_scope": "previously admitted decoder LoRA parameters only"}
+
     class FiniteTrainer(SFTTrainer):
+        def create_optimizer(self):
+            allowed = assert_fp32_adapter_masters(self.model)
+            result = super().create_optimizer()
+            actual = [p for group in self.optimizer.param_groups for p in group["params"]]
+            if len(actual) != len(allowed) or {id(p) for p in actual} != {id(p) for p in allowed.values()}:
+                raise RuntimeError("Optimizer parameters differ from the admitted LoRA master set")
+            if any(p.dtype != torch.float32 for p in actual):
+                raise RuntimeError("Optimizer received non-FP32 LoRA master parameters")
+            audit["optimizer_parameter_admission"] = {"tensors": len(actual), "all_fp32": True,
+                                                       "exact_admitted_parameter_objects": True}
+            environment.dump(out / "adapter-dtype-audit.json", audit)
+            return result
+
+        def _clip_grad_norm(self, model):
+            assert_fp32_adapter_masters(model)
+            scaler = getattr(self.accelerator, "scaler", None)
+            detail = gradient_inventory(model, scale=float(scaler.get_scale()) if scaler is not None else None,
+                                        stage="before_clip_and_amp_unscale")
+            environment.dump(out / "gradient-audit-pre-unscale.json", detail)
+            # Keep the finite-gradient boundary fatal; an AMP overflow is not a
+            # successful step and is never silently counted or auto-retried.
+            validate_gradient_inventory(detail)
+            return super()._clip_grad_norm(model)
+
         def compute_loss(self, *args, **kwargs):
             result = super().compute_loss(*args, **kwargs)
             loss = result[0] if isinstance(result, tuple) else result
@@ -1211,9 +1344,83 @@ def make_trainer(cfg, model, processor, dataset, out, callback):
             callback.memory()
             return result
 
-    args = SFTConfig(**training_arguments_kwargs(cfg, out))
+    kwargs = training_arguments_kwargs(cfg, out)
+    if cpu_fixture:
+        kwargs["use_cpu"] = True
+    args = SFTConfig(**kwargs)
     trainer = FiniteTrainer(model=model, args=args, processing_class=processor, train_dataset=dataset, callbacks=[callback])
+    if trainer.optimizer is not None:
+        raise RuntimeError("Cannot normalize LoRA master values after optimizer creation")
+    audit["after_upstream_init"] = parameter_inventory(trainer.model)
+    audit["restoration"] = restore_adapter_masters(trainer.model, masters)
+    audit["after_restoration"] = parameter_inventory(trainer.model)
+    trainer.planproof_dtype_audit = audit
+    environment.dump(out / "adapter-dtype-audit.json", audit)
     return trainer
+
+
+def cpu_peft_dtype_fixture():
+    """Actual tiny RANDOM PEFT/TRL CPU policy regression; no training or base weights.
+
+    The four-bit marker exercises TRL's dtype branch, not bitsandbytes kernels.
+    This is deliberately separate from the model-free CPU mask admission proof.
+    """
+    import tempfile
+    import torch
+    from datasets import Dataset
+    from peft import LoraConfig, get_peft_model
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM, TrainerCallback
+
+    if torch.cuda.is_initialized():
+        raise RuntimeError("Random CPU dtype fixture requires uninitialized CUDA")
+    result = {"schema": "planproof-random-peft-cpu-dtype-fixture-v1", "status": "passed",
+              "random_model_constructed": True, "pretrained_base_loaded": False,
+              "actual_quantization": False, "gpu_hardware_coverage": False,
+              "vlm_architecture_coverage": False, "optimizer_steps": 0, "forward_backward_executed": False,
+              "qualified": False, "cases": {}}
+    fast = Tokenizer(WordLevel({"[UNK]": 0, "[PAD]": 1, "[EOS]": 2, "question": 3, "answer": 4}, unk_token="[UNK]"))
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=fast, unk_token="[UNK]", pad_token="[PAD]", eos_token="[EOS]")
+    dataset = Dataset.from_list([{"input_ids": [3, 4, 2], "labels": [-100, 4, 2]}])
+    with tempfile.TemporaryDirectory(prefix="planproof-random-peft-dtype-") as scratch:
+        for case, quantized_policy in (("quantized_policy_marker_only", True), ("nonquantized_fp16_base", False)):
+            architecture = Qwen3Config(vocab_size=8, hidden_size=16, intermediate_size=32, num_hidden_layers=1,
+                                       num_attention_heads=2, num_key_value_heads=1, head_dim=8,
+                                       bos_token_id=2, eos_token_id=2, pad_token_id=1)
+            base = Qwen3ForCausalLM(architecture)
+            if not quantized_policy:
+                base.to(dtype=torch.float16)
+            model = get_peft_model(base, LoraConfig(task_type="CAUSAL_LM", r=2, lora_alpha=4,
+                                                   target_modules=["q_proj", "v_proj"], bias="none"))
+            # Make a BF16 round trip observably lossy, rather than testing only
+            # PEFT's initially zero B matrices. No forward/backward is run.
+            with torch.no_grad():
+                for parameter in allowed_adapter_parameters(model).values():
+                    parameter.data = parameter.data.float()
+                    parameter.fill_(0.123456789)
+            model.is_loaded_in_4bit = quantized_policy
+            model.config.use_cache = False
+            trainer = make_trainer(config("router"), model, tokenizer, dataset,
+                                   Path(scratch) / case, TrainerCallback(), cpu_fixture=True)
+            audit = trainer.planproof_dtype_audit
+            upstream = audit["after_upstream_init"]["trainable_parameter_dtypes"]
+            if quantized_policy and not upstream.get("torch.bfloat16"):
+                raise RuntimeError("Real TRL quantized-policy regression did not exercise its BF16 cast")
+            if audit["after_restoration"]["trainable_parameter_dtypes"] != {"torch.float32": len(allowed_adapter_parameters(model))}:
+                raise RuntimeError("Actual trainer did not preserve FP32 LoRA masters")
+            trainer.create_optimizer()
+            if trainer.optimizer.state or trainer.state.global_step != 0:
+                raise RuntimeError("CPU dtype fixture unexpectedly advanced optimizer state")
+            result["cases"][case] = {"actual_sft_trainer_constructed": True,
+                                    "quantized_policy_marker_only": quantized_policy,
+                                    "dtype_audit": audit, "optimizer_state_entries": len(trainer.optimizer.state),
+                                    "global_step": trainer.state.global_step}
+            del trainer, model, base
+    result["cuda_initialized"] = torch.cuda.is_initialized()
+    if result["cuda_initialized"]:
+        raise RuntimeError("Random CPU dtype fixture unexpectedly initialized CUDA")
+    return result
 
 
 def training_stop_reason(cfg, global_step, elapsed, smoke):
@@ -1245,18 +1452,18 @@ def safety_callback(cfg, started, elapsed_before, binding, smoke, expected_resum
             if free < cfg["free_vram_bytes_min"] or reserved > min(cfg["reserved_vram_bytes_max"], total - cfg["free_vram_bytes_min"]):
                 raise RuntimeError("Actual per-device memory leaves insufficient safe headroom")
 
-        def on_train_begin(self, args, state, control, **kwargs):
+        def on_train_begin(self, args, state, control, model=None, **kwargs):
             if state.global_step != expected_resume_step:
                 raise RuntimeError("Trainer did not restore the checkpoint optimizer-step position")
             self.resume_step_verified = True
+            assert_fp32_adapter_masters(model)
             self.memory()
 
         def on_pre_optimizer_step(self, args, state, control, model=None, **kwargs):
-            gradients = [p.grad for p in model.parameters() if p.requires_grad and p.grad is not None]
-            if not gradients or any(not bool(torch.isfinite(g.detach()).all()) for g in gradients):
-                raise RuntimeError("Nonfinite or absent adapter gradients; attempt stopped")
-            if not any(bool((g.detach() != 0).any()) for g in gradients):
-                raise RuntimeError("All adapter gradients are zero")
+            assert_fp32_adapter_masters(model)
+            detail = gradient_inventory(model, stage="after_clip_before_optimizer_step")
+            environment.dump(Path(args.output_dir) / "gradient-audit-post-clip.json", detail)
+            validate_gradient_inventory(detail)
             if any(p.grad is not None for n, p in model.named_parameters() if not p.requires_grad and ("visual" in n or "merger" in n)):
                 raise RuntimeError("Frozen visual encoder/projector unexpectedly received gradients")
             self.gradient_checks += 1
@@ -1348,6 +1555,7 @@ def run(args):
         callback = safety_callback(cfg, started, elapsed_before, binding, smoke=checkpoint is None, expected_resume_step=expected_step)
         trainer = make_trainer(cfg, model, processor, dataset, args.out / "checkpoints", callback)
         report["parameter_admission"] = parameters
+        report["post_trainer_dtype_admission"] = trainer.planproof_dtype_audit
         report["loss_mask_admission"] = check_dataset_masks(trainer, rows, cfg)
         callback.memory()
         environment.dump(args.out / "training-receipt.json", report)
@@ -1372,6 +1580,7 @@ def run(args):
         callback = safety_callback(cfg, started, elapsed_before, binding, smoke=args.smoke_only,
                                    expected_resume_step=checkpoint_info["global_step"])
         trainer = make_trainer(cfg, model, processor, dataset, args.out / "checkpoints", callback)
+        report["resumed_post_trainer_dtype_admission"] = trainer.planproof_dtype_audit
         after = output_probe(model, processor, trainer)
         if not torch.allclose(torch.tensor(before), torch.tensor(after), rtol=1e-4, atol=1e-4):
             raise RuntimeError("Same-runtime adapter save/reload output parity failed")

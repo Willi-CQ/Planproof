@@ -726,3 +726,74 @@ def test_actual_tensor_mask_excludes_prompt_image_padding_and_requires_end_turn(
     changed["labels"][0, 4] = -100
     with pytest.raises(ValueError, match="end-of-turn"):
         train.validate_loss_batch(changed, torch.tensor([[0, 0, 0, 1, 0, 0]]), Tokenizer(), train.config("vision"))
+
+
+def test_adapter_master_restoration_preserves_original_values_and_frozen_base():
+    torch = pytest.importorskip("torch")
+    model = torch.nn.Module()
+    model.lora_A = torch.nn.Parameter(torch.tensor([0.123456789, 0.987654321]))
+    model.base = torch.nn.Parameter(torch.tensor([0.25], dtype=torch.float16), requires_grad=False)
+    original = model.lora_A.detach().clone()
+    frozen_id = id(model.base)
+    parameter_id = id(model.lora_A)
+    saved = train.snapshot_adapter_masters(model)
+    model.lora_A.data = model.lora_A.data.bfloat16()
+    assert not torch.equal(model.lora_A.float(), original)
+    with pytest.raises(RuntimeError, match="FP32 LoRA master"):
+        train.assert_fp32_adapter_masters(model)
+    report = train.restore_adapter_masters(model, saved)
+    assert report["changed_trainable_tensors"] == 1 and report["original_master_values_preserved"]
+    assert id(model.lora_A) == parameter_id and torch.equal(model.lora_A, original)
+    assert id(model.base) == frozen_id and model.base.dtype == torch.float16
+    model.lora_B = torch.nn.Parameter(torch.ones(1))
+    with pytest.raises(RuntimeError, match="changed the admitted trainable adapter set"):
+        train.restore_adapter_masters(model, saved)
+
+
+@pytest.mark.parametrize("kind,message", [("missing", "Absent adapter"), ("zero", "All adapter gradients are zero"),
+                                         ("nan", "Nonfinite adapter"), ("inf", "Nonfinite adapter"),
+                                         ("bf16", "Non-FP32 adapter")])
+def test_gradient_diagnostics_distinguish_missing_zero_nonfinite_and_bf16(kind, message):
+    torch = pytest.importorskip("torch")
+    dtype = torch.bfloat16 if kind == "bf16" else torch.float32
+    model = torch.nn.Module()
+    model.lora_A = torch.nn.Parameter(torch.ones(2, dtype=dtype))
+    values = {"zero": 0.0, "nan": float("nan"), "inf": float("inf"), "bf16": 1.0}
+    if kind != "missing":
+        model.lora_A.grad = torch.full_like(model.lora_A, values[kind])
+    report = train.gradient_inventory(model, scale=65536.0, stage="synthetic_pre_unscale")
+    assert report["grad_scaler_scale"] == 65536.0 and not report["overflow_cause_proven"]
+    assert report["missing_tensors"] == int(kind == "missing")
+    assert report["bf16_tensors"] == int(kind == "bf16")
+    assert report["nan_elements"] == (2 if kind == "nan" else 0)
+    assert report["infinite_elements"] == (2 if kind == "inf" else 0)
+    with pytest.raises(RuntimeError, match=message):
+        train.validate_gradient_inventory(report)
+
+
+def test_finite_gradient_diagnostic_retains_partially_missing_tensor_count():
+    torch = pytest.importorskip("torch")
+    model = torch.nn.Module()
+    model.lora_A = torch.nn.Parameter(torch.ones(2))
+    model.lora_B = torch.nn.Parameter(torch.ones(2))
+    model.lora_A.grad = torch.tensor([1.0, 0.0])
+    report = train.gradient_inventory(model, stage="owned_cpu_tensor_fixture")
+    assert report["missing_tensors"] == 1 and report["present_tensors"] == 1
+    assert report["finite_tensors"] == 1 and report["nonzero_tensors"] == 1
+    train.validate_gradient_inventory(report)
+
+
+def test_actual_random_peft_sft_constructor_restores_fp32_without_optimizer_steps():
+    pytest.importorskip("torch")
+    pytest.importorskip("trl", minversion="1.15.0", reason="Actual pinned remote training environment required")
+    pytest.importorskip("peft")
+    report = train.cpu_peft_dtype_fixture()
+    assert report["status"] == "passed" and report["optimizer_steps"] == 0
+    assert not report["pretrained_base_loaded"] and not report["actual_quantization"]
+    assert not report["cuda_initialized"] and not report["gpu_hardware_coverage"]
+    quantized = report["cases"]["quantized_policy_marker_only"]["dtype_audit"]
+    assert quantized["after_upstream_init"]["trainable_parameter_dtypes"].get("torch.bfloat16")
+    assert quantized["restoration"]["original_master_values_preserved"]
+    for case in report["cases"].values():
+        assert case["global_step"] == 0 and case["optimizer_state_entries"] == 0
+        assert case["dtype_audit"]["optimizer_parameter_admission"]["all_fp32"]
