@@ -10,6 +10,7 @@ import argparse
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from collections import Counter
+from copy import deepcopy
 import gc
 import hashlib
 import json
@@ -323,12 +324,65 @@ def allocated_devices():
     return rows
 
 
+def normalize_vision_messages(messages):
+    """Arrow requires one content type across turns; preserve exact text bytes."""
+    result = []
+    for message in messages:
+        message = deepcopy(message)
+        content = message.get("content")
+        if isinstance(content, str):
+            message["content"] = [{"type": "text", "text": content}]
+        elif isinstance(content, list):
+            if any(not isinstance(part, dict) or part.get("type") not in ("text", "image")
+                   or (part["type"] == "text" and not isinstance(part.get("text"), str)) for part in content):
+                raise ValueError("Vision content must consist of typed text or registered image placeholders")
+        else:
+            raise ValueError("Unsupported vision message content type")
+        result.append(message)
+    return result
+
+
+def runtime_interfaces():
+    import inspect
+    import importlib.metadata
+    from trl.trainer.sft_trainer import DataCollatorForLanguageModeling, DataCollatorForVisionLanguageModeling
+    return {"versions": {name: importlib.metadata.version(name) for name in ("trl", "transformers", "datasets", "torch")},
+            "language_collator_signature": str(inspect.signature(DataCollatorForLanguageModeling)),
+            "vision_collator_signature": str(inspect.signature(DataCollatorForVisionLanguageModeling)),
+            "collator_source_sha256": environment.digest(inspect.getfile(DataCollatorForLanguageModeling))}
+
+
+def cpu_compatibility_fixture():
+    """Real shipped collator and Arrow regression; no model or processor weights."""
+    import inspect
+    from datasets import Dataset
+    from trl.trainer.sft_trainer import DataCollatorForLanguageModeling, DataCollatorForVisionLanguageModeling
+    target = '{"text":"Büro104","bbox":[1,2,3,4]}'
+    messages = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "Read the source"}]},
+                {"role": "assistant", "content": target}]
+    converted = normalize_vision_messages(messages)
+    real_arrow = Dataset.from_list([{"messages": converted, "images": []}])
+    if real_arrow[0]["messages"][1]["content"][0]["text"] != target or messages[1]["content"] != target:
+        raise ValueError("Real Arrow projection changed assistant target bytes")
+    batch = DataCollatorForLanguageModeling(pad_token_id=0)([
+        {"input_ids": [10, 11, 2], "labels": [-100, 11, 2]},
+        {"input_ids": [10, 2], "labels": [-100, 2]},
+    ])
+    if batch["labels"].tolist() != [[-100, 11, 2], [-100, 2, -100]]:
+        raise ValueError("Actual text collator changed masked labels or padding")
+    inspect.signature(DataCollatorForVisionLanguageModeling).bind(
+        processor=None, assistant_only_loss=True, completion_only_loss=False, max_length=None, chat_template="fixture")
+    return {"real_arrow_typed_content_passed": True, "assistant_target_bytes_preserved": True,
+            "real_text_collator_masked_labels_passed": True, "vision_constructor_kwargs_bound": True,
+            "runtime_interfaces": runtime_interfaces(), "models_loaded": False}
+
+
 def project_dataset(task, rows, root):
     from datasets import Dataset, Image, Sequence
     if task == "router":
         return Dataset.from_list([{**{k: row[k] for k in ("prompt", "completion")},
                                    "chat_template_kwargs": {"enable_thinking": False}} for row in rows])
-    projected = [{"messages": row["messages"], "images": [str(environment.safe_file(root, p)) for p in row["images"]]} for row in rows]
+    projected = [{"messages": normalize_vision_messages(row["messages"]), "images": [str(environment.safe_file(root, p)) for p in row["images"]]} for row in rows]
     return Dataset.from_list(projected).cast_column("images", Sequence(Image()))
 
 
@@ -826,6 +880,8 @@ def admit_only(args):
         from trl.data_utils import prepare_multimodal_messages
         from trl.trainer.sft_trainer import DataCollatorForLanguageModeling, DataCollatorForVisionLanguageModeling
 
+        result["runtime_interfaces"] = runtime_interfaces()
+
         if args.task == "router":
             processor = AutoTokenizer.from_pretrained(str(args.model_root), local_files_only=True, trust_remote_code=False)
         else:
@@ -845,7 +901,7 @@ def admit_only(args):
                       training_template_sha256=hashlib.sha256(training.encode()).hexdigest(),
                       built_in_collator=True)
         if args.task == "router":
-            collator = DataCollatorForLanguageModeling(pad_token_id=tokenizer.pad_token_id, completion_only_loss=True)
+            collator = DataCollatorForLanguageModeling(pad_token_id=tokenizer.pad_token_id)
             dataset = rows
         else:
             collator = DataCollatorForVisionLanguageModeling(processor=processor, assistant_only_loss=True,
@@ -865,7 +921,8 @@ def admit_only(args):
                     if complete[:len(prefix)] != prefix or len(prefix) >= len(complete):
                         raise ValueError("Router native chat template does not preserve a nonempty completion prefix")
                     mask = [0] * len(prefix) + [1] * (len(complete) - len(prefix))
-                    batch = collator([{"input_ids": complete, "completion_mask": mask}])
+                    labels = [token_id if included else -100 for token_id, included in zip(complete, mask, strict=True)]
+                    batch = collator([{"input_ids": complete, "labels": labels}])
                     allowed = torch.tensor([mask])
                     target = row["completion"][0]["content"]
                 else:

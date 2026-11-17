@@ -50,7 +50,7 @@ def tensor_fixture(out):
     if Path("/kaggle/working").resolve() not in Path(out).resolve().parents:
         raise ValueError("Tensor fixture output must remain in private Kaggle working storage")
     import torch
-    from tools.free_agent_train import config, validate_loss_batch
+    from tools.free_agent_train import config, cpu_compatibility_fixture, validate_loss_batch
 
     class Tokenizer:
         eos_token_id = 2
@@ -81,7 +81,8 @@ def tensor_fixture(out):
     if torch.cuda.is_initialized():
         raise RuntimeError("CPU fixture unexpectedly initialized CUDA")
     receipt = {"schema": "planproof-training-tensor-fixture-v1", "status": "passed", "valid": valid,
-               "rejected": rejected, "models_loaded": False, "cuda_initialized": False, "synthetic_fixture": True}
+               "rejected": rejected, "models_loaded": False, "cuda_initialized": False, "synthetic_fixture": True,
+               "real_package_compatibility": cpu_compatibility_fixture()}
     dump(out, receipt)
     return receipt
 

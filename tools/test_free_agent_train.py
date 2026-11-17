@@ -392,6 +392,50 @@ def test_posttrain_probe_defers_without_model_access_when_stage_budget_is_short(
     assert not (out / "paired-probe/predictions.jsonl").exists()
 
 
+def test_vision_normalization_uses_one_arrow_content_type_and_keeps_target_bytes():
+    target = '{"text":"Büro104","bbox":[1,2,3,4]}'
+    source = [{"role": "system", "content": "Source instructions"},
+              {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "Read this source"}]},
+              {"role": "assistant", "content": target}]
+    converted = train.normalize_vision_messages(source)
+    assert all(isinstance(message["content"], list) for message in converted)
+    assert converted[-1]["content"] == [{"type": "text", "text": target}]
+    assert source[-1]["content"] == target
+    converted[1]["content"][1]["text"] = "changed fixture"
+    assert source[1]["content"][1]["text"] == "Read this source"
+
+
+def test_real_arrow_accepts_normalized_image_user_and_text_assistant_content():
+    datasets = pytest.importorskip("datasets", reason="Real Arrow fixture runs in installed remote training environment")
+    target = '{"text":"104"}'
+    messages = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "Source"}]},
+                {"role": "assistant", "content": target}]
+    actual = datasets.Dataset.from_list([{"messages": train.normalize_vision_messages(messages), "images": []}])
+    assert actual[0]["messages"][1]["content"][0]["text"] == target
+    assert actual[0]["messages"][0]["content"][0]["type"] == "image"
+
+
+def test_shipped_text_collator_consumes_prebuilt_masked_labels_and_padding():
+    pytest.importorskip("torch", reason="Real collator fixture runs on remote CPU")
+    pytest.importorskip("trl", reason="Pinned TRL required for actual constructor regression")
+    from trl.trainer.sft_trainer import DataCollatorForLanguageModeling
+    actual = DataCollatorForLanguageModeling(pad_token_id=0)([
+        {"input_ids": [10, 11, 2], "labels": [-100, 11, 2]},
+        {"input_ids": [10, 2], "labels": [-100, 2]},
+    ])
+    assert actual["labels"].tolist() == [[-100, 11, 2], [-100, 2, -100]]
+
+
+def test_real_package_compatibility_fixture_reports_actual_interfaces():
+    pytest.importorskip("torch")
+    pytest.importorskip("datasets")
+    pytest.importorskip("trl")
+    proof = train.cpu_compatibility_fixture()
+    assert proof["real_arrow_typed_content_passed"] and proof["real_text_collator_masked_labels_passed"]
+    assert proof["vision_constructor_kwargs_bound"] and proof["models_loaded"] is False
+    assert "chat_template" in proof["runtime_interfaces"]["vision_collator_signature"]
+
+
 def test_actual_tensor_mask_excludes_prompt_image_padding_and_requires_end_turn():
     torch = pytest.importorskip("torch", reason="Tensor-mask checks require a remote CPU torch installation")
     class Tokenizer:
