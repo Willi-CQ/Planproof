@@ -62,6 +62,29 @@ Candidate workers get only source files/questions. Keys, source annotation regio
 and reviewer exports belong to the evaluator side. Previously consumed source
 groups stay excluded. Development scores always retain an unqualified label.
 
+`tools/qualification_extend_sources.py` expands source-only drafts when the public
+preview is exhausted. It inventories the full archive first, refuses generic
+combined/final question tables and accepts a hash-bound, answer-free projection
+of the exact reference partition. Selective ranges are capped at512MiB, individual
+files at10MiB; reserved groups and raw/decoded source identities stay excluded.
+Stoa reference materials remain evaluation-only, never training or tuning.
+Inherited/source/language deficits remain visible until human adjudication.
+
+`tools/qualification_development.py --predict-only` runs the frozen free baseline
+and candidate on up to40 development count/area questions, then closes and hashes
+both prediction streams without opening keys. Only afterward may the separate
+stdlib-only `tools/qualification_development_score.py` receive an isolated,
+selected reference-key export. It verifies the manifest, stream, source and
+question identities and exact externally supplied key-export hash. Keys are
+never added to the code dataset or candidate mounts. A private key upload is a
+separate payload from source-code approval. Publisher keys are unreviewed
+development evidence; this comparison cannot qualify the candidate.
+
+`tools/qualification_packet_job.py` regenerates both independent review roles,
+checks actual packets read-only in a remote browser, and exports a portable ZIP
+with instructions, manifests and verification receipts. Synthetic export tests
+exercise packet software only; no actual human review is created by the worker.
+
 Absolute free-candidate thresholds do not prove replacement of the full V6 agent.
 The original paired V6 quality, wrong-answer and workload-cost gates remain open
 until the actual baseline is available on matched inputs.
