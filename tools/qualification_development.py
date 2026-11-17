@@ -1,7 +1,8 @@
 """Bounded, private remote DEVELOPMENT comparison; never final qualification.
 
-Only development-draft.json is opened. Numeric publisher keys are fetched after
-both prediction streams close. Model/data/publication restrictions stay intact.
+Only development-draft.json is opened. Predict-only mode closes/hashes predictions
+without opening keys; separate remote scoring can use an isolated REFERENCE key
+export. Legacy preview scoring opens publisher keys only after both streams close.
 """
 import argparse
 from collections import Counter
@@ -101,9 +102,18 @@ def select_cases(manifest,root,maximum=40):
         raise ValueError('Duplicate development case IDs')
     def order(row):
         return (row['family'],row['source_sha256'],hashlib.sha256(row['question'].encode()).hexdigest(),row['id'])
-    raster=sorted([row for row in rows if row['family']=='count' and Path(row['source_path']).suffix.lower() in ('.png','.jpg','.jpeg')],key=order)
+    def numeric_kind(row):
+        declared=row.get('question_type',row.get('type'))
+        if declared is not None:
+            return declared if declared in ('count','area') else None
+        unit=str(row.get('unit') or '').replace('²','2').casefold()
+        if row['family']=='measurement':
+            return 'area' if unit in ('m2','ft2','sf','sq ft','sq. ft') else None
+        return 'count' if row['family'] in ('count','scope') and unit in ('','count','items','doors','windows') else None
+    raster=sorted([row for row in rows if row['family']=='count' and numeric_kind(row)=='count'
+                   and Path(row['source_path']).suffix.lower() in ('.png','.jpg','.jpeg')],key=order)
     native=sorted([row for row in rows if row['family'] in ('count','measurement','scope')
-                   and Path(row['source_path']).suffix.lower()=='.pdf' and row.get('unit')!='text'],key=order)
+                   and Path(row['source_path']).suffix.lower()=='.pdf' and numeric_kind(row) in ('count','area')],key=order)
     selected=[]
     # Prefer distinct drawings first, then admit additional questions where the
     # pre-existing development allocation has enough cases. No result/key is read.
@@ -125,6 +135,23 @@ def select_cases(manifest,root,maximum=40):
             'native_numeric_selected':sum(Path(c['source_path']).suffix.lower()=='.pdf' for c in selected)}
     limits['reason']='Selected before inference using source/family/question hashes; fewer cases reflect source allocation availability, not outputs'
     return selected,limits
+
+
+def close_predictions(out):
+    """Bind all terminal streams to their exact pre-inference selection."""
+    out=Path(out)
+    manifest=out/'selected-manifest.json'
+    selected=json.loads(manifest.read_text(encoding='utf-8'))
+    if selected.get('split')!='development' or selected.get('input_track')!='single_file':
+        raise ValueError('Only development prediction streams may be closed here')
+    closure={'schema':'planproof-development-predictions-closed-v1','split':'development',
+             'closed_at':datetime.now(timezone.utc).isoformat(),
+             'selected_manifest_sha256':digest(manifest),
+             'prediction_sha256':{variant:digest(out/(variant+'-predictions.jsonl')) for variant in ('baseline','candidate')},
+             'case_count':len(selected['cases']),'publisher_keys_opened':False,'final_manifest_opened':False,
+             'qualified':False}
+    dump(out/'predictions-closed.json',closure)
+    return closure
 
 
 def baseline_source(target):
@@ -385,9 +412,25 @@ def fetch_gold(helper,cases):
     return gold
 
 
+def finish_prediction_protocol(out,helper,cases,rows_by_variant,predict_only):
+    closure=close_predictions(out)
+    result={'predictions_closed':True,'prediction_sha256':closure['prediction_sha256'],
+            'prediction_closure_sha256':digest(Path(out)/'predictions-closed.json')}
+    if predict_only:
+        return {**result,'grading':'pending_separate_reference_only_evaluator'}
+    gold=fetch_gold(helper,cases)
+    dump(Path(out)/'development-publisher-keys.json',{'labels_independently_reviewed':False,'cases':gold})
+    summary={variant:grade(cases,rows,gold) for variant,rows in rows_by_variant.items()}
+    summary['timing_limit']='One shared free CPU worker, baseline first; separate caches, candidate compiler warmed by separately timed GGUF smoke, OS cache/order confounded. No fair cold/warm speedup claim.'
+    dump(Path(out)/'development-summary.json',summary)
+    return result
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--child',action='store_true')
+    parser.add_argument('--predict-only',action='store_true',
+                        help='Close predictions without fetching any publisher keys; score in an isolated later job')
     for option in ('variant','source','state','models','runtime-module','manifest','source-root','predictions'):
         parser.add_argument('--'+option)
     args=parser.parse_args()
@@ -401,6 +444,8 @@ def main():
              'qualified':False,'training':False,'hosted_calls':0,'new_paid_eur':0,
              'final_inference_performed':False,'final_manifest_opened':False,'stages':{},'predictions_closed':False}
     try:
+        predict_only=args.predict_only or os.getenv('QUALIFICATION_DEVELOPMENT_PREDICT_ONLY','').casefold() in ('1','true','yes')
+        receipt['predict_only']=predict_only
         helper=helpers()
         receipt['protocol_checks']=self_checks()
         helper.clean_credentials()
@@ -452,16 +497,8 @@ def main():
                 code=run_child(command,env,out/(variant+'-worker.log'),1000)
                 receipt['stages'][variant]={'returncode':code,'seconds':time.monotonic()-started,'worker_timeout_seconds':1000}
                 rows_by_variant[variant]=finish_attempts(predictions,cases,variant)
-            receipt['predictions_closed']=True
-            receipt['prediction_sha256']={variant:digest(out/(variant+'-predictions.jsonl')) for variant in rows_by_variant}
-            dump(out/'predictions-closed.json',{'closed_at':datetime.now(timezone.utc).isoformat(),'prediction_sha256':receipt['prediction_sha256'],
-                                             'publisher_keys_opened':False,'final_manifest_opened':False})
-            gold=fetch_gold(helper,cases)
-            dump(out/'development-publisher-keys.json',{'labels_independently_reviewed':False,'cases':gold})
-            summary={variant:grade(cases,rows,gold) for variant,rows in rows_by_variant.items()}
-            summary['timing_limit']='One shared free CPU worker, baseline first; separate caches, candidate compiler warmed by separately timed GGUF smoke, OS cache/order confounded. No fair cold/warm speedup claim.'
-            dump(out/'development-summary.json',summary)
-        receipt['status']='completed_development_only'
+            receipt.update(finish_prediction_protocol(out,helper,cases,rows_by_variant,predict_only))
+        receipt['status']='completed_predictions_only' if predict_only else 'completed_development_only'
     except Exception as exc:
         receipt.update(status='failed',error_type=type(exc).__name__,error=str(exc)[:300])
         (out/'failure.txt').write_text(traceback.format_exc())
