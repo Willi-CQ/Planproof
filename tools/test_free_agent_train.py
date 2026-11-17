@@ -484,6 +484,46 @@ def test_router_preparation_rejects_changed_native_control_format_instead_of_mas
         train.prepare_router_example(tokenizer, row)
 
 
+@pytest.mark.parametrize("value", [[10, 11], {"input_ids": [10, 11]}, {"input_ids": [[10, 11]]},
+                                   SimpleNamespace(ids=[10, 11]), [SimpleNamespace(ids=[10, 11])]])
+def test_token_ids_extracts_exactly_one_integer_sequence_from_actual_api_shapes(value):
+    assert train.token_ids(value) == [10, 11]
+
+
+@pytest.mark.parametrize("value", [{"attention_mask": [1, 1]}, {"input_ids": [[10], [11]]},
+                                   {"input_ids": ["10", "11"]}, [True, 11], [-1, 11]])
+def test_token_ids_rejects_missing_ids_multiple_sources_and_noninteger_sequences(value):
+    with pytest.raises(ValueError):
+        train.token_ids(value)
+
+
+def test_router_diagnostic_and_conditional_preparation_handle_batchencoding_and_encoding():
+    class BatchTokenizer(BoundaryTokenizerFixture):
+        def apply_chat_template(self, messages, tokenize, add_generation_prompt, **kwargs):
+            value = super().apply_chat_template(messages, tokenize, add_generation_prompt, **kwargs)
+            return {"input_ids": [value]} if tokenize else value
+        def encode(self, text, add_special_tokens):
+            return SimpleNamespace(ids=super().encode(text, add_special_tokens))
+    tokenizer = BatchTokenizer()
+    row = {"id": "encoding-container-regression", "prompt": [{"role": "user", "content": "Source"}],
+           "completion": [{"role": "assistant", "content": tokenizer.target}]}
+    diagnostic = train.router_boundary_diagnostic(tokenizer, row)
+    assert diagnostic["first_divergent_token_index"] == 1
+    assert diagnostic["prefix_boundary_ids"] == [10, 11]
+    assert train.prepare_router_example(tokenizer, row)["labels"] == [-100, -100, 20, 2, 30]
+
+
+def test_real_fast_encoding_and_transformers_batchencoding_are_never_sliced_as_token_ids():
+    tokenizers = pytest.importorskip("tokenizers", reason="Installed remote tokenizer package required")
+    transformers = pytest.importorskip("transformers", reason="Installed remote Transformers required")
+    fast = tokenizers.Tokenizer(tokenizers.models.WordLevel({"[UNK]": 0, "router": 10, "fixture": 11}, unk_token="[UNK]"))
+    fast.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
+    encoding = fast.encode("router fixture")
+    batch = transformers.BatchEncoding({"input_ids": [[10, 11]]}, encoding=[encoding])
+    assert train.token_ids(encoding) == [10, 11]
+    assert train.token_ids(batch) == [10, 11]
+
+
 def test_actual_tensor_mask_excludes_prompt_image_padding_and_requires_end_turn():
     torch = pytest.importorskip("torch", reason="Tensor-mask checks require a remote CPU torch installation")
     class Tokenizer:

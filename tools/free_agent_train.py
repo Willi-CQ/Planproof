@@ -10,6 +10,7 @@ import argparse
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from collections import Counter
+from collections.abc import Mapping
 from copy import deepcopy
 import gc
 import hashlib
@@ -358,6 +359,16 @@ def cpu_compatibility_fixture():
     import inspect
     from datasets import Dataset
     from trl.trainer.sft_trainer import DataCollatorForLanguageModeling, DataCollatorForVisionLanguageModeling
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from transformers import BatchEncoding
+    fast = Tokenizer(WordLevel({"[UNK]": 0, "router": 10, "fixture": 11}, unk_token="[UNK]"))
+    fast.pre_tokenizer = Whitespace()
+    encoding = fast.encode("router fixture")
+    batch_encoding = BatchEncoding({"input_ids": [[10, 11]]}, encoding=[encoding])
+    if token_ids(encoding) != [10, 11] or token_ids(batch_encoding) != [10, 11]:
+        raise ValueError("Actual fast-tokenizer Encoding/BatchEncoding ID extraction failed")
     target = '{"text":"Büro104","bbox":[1,2,3,4]}'
     messages = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "Read the source"}]},
                 {"role": "assistant", "content": target}]
@@ -374,14 +385,43 @@ def cpu_compatibility_fixture():
     inspect.signature(DataCollatorForVisionLanguageModeling).bind(
         processor=None, assistant_only_loss=True, completion_only_loss=False, max_length=None, chat_template="fixture")
     return {"real_arrow_typed_content_passed": True, "assistant_target_bytes_preserved": True,
+            "real_encoding_and_batchencoding_ids_passed": True,
             "real_text_collator_masked_labels_passed": True, "vision_constructor_kwargs_bound": True,
             "runtime_interfaces": runtime_interfaces(), "models_loaded": False}
 
 
+def token_ids(value):
+    """Extract exactly one integer sequence, never iterate/slice BatchEncoding."""
+    if isinstance(value, Mapping):
+        if "input_ids" not in value:
+            raise ValueError("Tokenizer result has no input_ids")
+        value = value["input_ids"]
+    if hasattr(value, "ids"):
+        value = value.ids
+    if hasattr(value, "tolist"):
+        value = value.tolist()
+    if isinstance(value, (tuple, list)) and len(value) == 1:
+        inner = value[0]
+        if hasattr(inner, "ids"):
+            value = inner.ids
+        elif isinstance(inner, (tuple, list)):
+            value = inner
+    if not isinstance(value, (tuple, list)) or any(type(item) is not int or item < 0 for item in value):
+        raise ValueError("Tokenizer must return one flat nonnegative integer token sequence")
+    return list(value)
+
+
+def router_chat_ids(tokenizer, messages, add_generation_prompt):
+    result = tokenizer.apply_chat_template(messages, tokenize=True, return_dict=True, return_tensors=None,
+                                           add_generation_prompt=add_generation_prompt, truncation=False,
+                                           **config("router")["router_chat_template_kwargs"])
+    return token_ids(result)
+
+
 def router_boundary_diagnostic(tokenizer, row):
     kwargs = config("router")["router_chat_template_kwargs"]
-    prefix = tokenizer.apply_chat_template(row["prompt"], tokenize=True, add_generation_prompt=True, truncation=False, **kwargs)
-    complete = tokenizer.apply_chat_template(row["prompt"] + row["completion"], tokenize=True, add_generation_prompt=False, truncation=False, **kwargs)
+    prefix = router_chat_ids(tokenizer, row["prompt"], True)
+    complete = router_chat_ids(tokenizer, row["prompt"] + row["completion"], False)
     prefix_text = tokenizer.apply_chat_template(row["prompt"], tokenize=False, add_generation_prompt=True, **kwargs)
     complete_text = tokenizer.apply_chat_template(row["prompt"] + row["completion"], tokenize=False, add_generation_prompt=False, **kwargs)
     first = next((index for index, pair in enumerate(zip(prefix, complete)) if pair[0] != pair[1]), min(len(prefix), len(complete)))
@@ -404,7 +444,7 @@ def prepare_router_example(tokenizer, row):
     tokenized continuation; require the identical native rendered UTF-8 bytes.
     """
     kwargs = config("router")["router_chat_template_kwargs"]
-    prefix = tokenizer.apply_chat_template(row["prompt"], tokenize=True, add_generation_prompt=True, truncation=False, **kwargs)
+    prefix = router_chat_ids(tokenizer, row["prompt"], True)
     prefix_text = tokenizer.apply_chat_template(row["prompt"], tokenize=False, add_generation_prompt=True, **kwargs)
     native = tokenizer.apply_chat_template(row["prompt"] + row["completion"], tokenize=False, add_generation_prompt=False, **kwargs)
     if len(row["completion"]) != 1 or row["completion"][0].get("role") != "assistant" or not tokenizer.eos_token:
@@ -413,7 +453,7 @@ def prepare_router_example(tokenizer, row):
     continuation_text = target + tokenizer.eos_token + "\n"
     if native != prefix_text + continuation_text:
         raise ValueError("Native nonthinking rendered conversation differs from prefix plus exact gold/native end-turn")
-    continuation = tokenizer.encode(continuation_text, add_special_tokens=False)
+    continuation = token_ids(tokenizer.encode(continuation_text, add_special_tokens=False))
     ids = prefix + continuation
     if not prefix or not continuation or ids[:len(prefix)] != prefix:
         raise ValueError("Official nonthinking generation token prefix is not preserved")
@@ -526,8 +566,7 @@ def check_dataset_masks(trainer, rows, cfg):
             if mask is None:
                 # TRL may retain already-masked labels instead of completion_mask.
                 # Reconstruct the independent prefix boundary using its template.
-                prompt_ids = tokenizer.apply_chat_template(rows[index]["prompt"], tokenize=True, add_generation_prompt=True,
-                                                          **cfg["router_chat_template_kwargs"])
+                prompt_ids = router_chat_ids(tokenizer, rows[index]["prompt"], True)
                 full_ids = batch["input_ids"][0].tolist()
                 if full_ids[:len(prompt_ids)] != prompt_ids:
                     raise ValueError("Router chat-template prompt prefix is inconsistent")
@@ -963,8 +1002,7 @@ def admit_only(args):
             entry = {"id": row["id"], "scene_family": row["scene_family"], "language": row["language"]}
             try:
                 if args.task == "router":
-                    prefix = tokenizer.apply_chat_template(row["prompt"], tokenize=True, add_generation_prompt=True, truncation=False,
-                                                           **cfg["router_chat_template_kwargs"])
+                    prefix = router_chat_ids(tokenizer, row["prompt"], True)
                     prepared = prepare_router_example(tokenizer, row)
                     if prepared["input_ids"][:len(prefix)] != prefix:
                         raise ValueError("CPU prepared stream lost the exact native generation prefix")
