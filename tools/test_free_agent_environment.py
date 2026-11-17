@@ -1,5 +1,7 @@
 """Remote CPU engineering fixtures; never actual model weights or training."""
 from copy import deepcopy
+import hashlib
+import io
 import json
 
 import pytest
@@ -97,3 +99,94 @@ def test_installed_environment_must_match_all_resolved_packages(tmp_path, monkey
     monkeypatch.setattr(env.importlib.metadata, "version", lambda name: "wrong")
     with pytest.raises(ValueError, match="Installed wheel"):
         env.verify_environment(path)
+
+
+def resolution_fixture(tmp_path):
+    report = package_report()
+    env.dump(tmp_path / "pip-resolution.json", report)
+    packages = env.resolved_packages(report)
+    lock = tmp_path / "requirements.lock"
+    lock.write_text("\n".join(f"{name}=={row['version']} --hash=sha256:{row['sha256']}" for name, row in sorted(packages.items())) + "\n", encoding="utf-8")
+    receipt = {"schema": "planproof-training-environment-v1", "packages": packages, "paid_spend_eur": 0,
+               "report_sha256": env.digest(tmp_path / "pip-resolution.json"), "requirements_sha256": env.digest(lock)}
+    path = tmp_path / "environment-lock.json"
+    env.dump(path, receipt)
+    return path, receipt
+
+
+def test_cache_requires_original_resolution_and_exact_hash_lock(tmp_path):
+    path, receipt = resolution_fixture(tmp_path)
+    assert env.read_resolution(path) == receipt
+    (tmp_path / "requirements.lock").write_text("torch\n")
+    with pytest.raises(ValueError, match="identity changed"):
+        env.read_resolution(path)
+
+
+def test_cache_rejects_self_consistently_rewritten_lock_not_matching_packages(tmp_path):
+    path, receipt = resolution_fixture(tmp_path)
+    lock = tmp_path / "requirements.lock"
+    lock.write_text("torch\n")
+    receipt["requirements_sha256"] = env.digest(lock)
+    env.dump(path, receipt)
+    with pytest.raises(ValueError, match="exactly describe"):
+        env.read_resolution(path)
+
+
+class WheelResponse(io.BytesIO):
+    def __init__(self, content, url="https://files.pythonhosted.org/packages/fixture.whl", declared=None):
+        super().__init__(content)
+        self.url = url
+        self.headers = {} if declared is None else {"Content-Length": str(declared)}
+
+    def geturl(self):
+        return self.url
+
+
+class FixtureOpener:
+    def __init__(self, content, **kwargs):
+        self.content = content
+        self.kwargs = kwargs
+
+    def open(self, url, timeout):
+        assert timeout == 90
+        return WheelResponse(self.content, **self.kwargs)
+
+
+def test_wheel_cache_verifies_exact_stream_before_exposing_pip_filename(tmp_path):
+    content = b"Synthetic wheel transport fixture; not an installable wheel"
+    path = tmp_path / "fixture.whl"
+    result = env.download_wheel("https://files.pythonhosted.org/packages/fixture.whl", path,
+                                hashlib.sha256(content).hexdigest(), len(content), FixtureOpener(content))
+    assert result == len(content) and path.read_bytes() == content
+    assert not path.with_name(path.name + ".partial").exists()
+    with pytest.raises(ValueError, match="overwrite"):
+        env.download_wheel("https://files.pythonhosted.org/packages/fixture.whl", path,
+                           hashlib.sha256(content).hexdigest(), len(content), FixtureOpener(content))
+
+
+@pytest.mark.parametrize("kind", ["hash", "stream_budget", "declared_budget", "redirect_origin"])
+def test_unverified_or_oversize_wheel_never_becomes_installable(tmp_path, kind):
+    content = b"engineering fixture bytes"
+    sha = hashlib.sha256(content).hexdigest()
+    limit = len(content)
+    options = {}
+    if kind == "hash":
+        sha = "f" * 64
+    elif kind == "stream_budget":
+        limit -= 1
+    elif kind == "declared_budget":
+        options["declared"] = len(content) + 1
+    else:
+        options["url"] = "https://unapproved.invalid/fixture.whl"
+    path = tmp_path / "fixture.whl"
+    with pytest.raises(ValueError):
+        env.download_wheel("https://files.pythonhosted.org/packages/fixture.whl", path, sha, limit, FixtureOpener(content, **options))
+    assert not path.exists() and not path.with_name(path.name + ".partial").exists()
+
+
+def test_cuda_wheel_encoded_plus_is_preserved_and_encoded_path_escape_rejected():
+    assert env.wheel_origin("https://download.pytorch.org/whl/cu126/torch-2.8.0%2Bcu126-cp311-cp311-linux_x86_64.whl") == "torch-2.8.0+cu126-cp311-cp311-linux_x86_64.whl"
+    with pytest.raises(ValueError, match="safe resolved wheel"):
+        env.wheel_origin("https://files.pythonhosted.org/packages/%2e%2e%2fevil.whl")
+    with pytest.raises(ValueError, match="unapproved"):
+        env.WheelRedirects().redirect_request(None, None, 302, "redirect", {}, "https://unknown.invalid/fixture.whl")

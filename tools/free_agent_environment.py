@@ -13,9 +13,11 @@ import os
 from pathlib import Path, PurePosixPath
 import platform
 import re
+import shutil
 import subprocess
 import sys
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
+from urllib.request import HTTPRedirectHandler, build_opener
 
 
 PINS = {
@@ -31,6 +33,7 @@ MODELS = {
                "model_type": "qwen3_5", "max_weight_bytes": 10_000_000_000},
 }
 CU_INDEX = "https://download.pytorch.org/whl/cu126"
+WHEEL_HOSTS = {"files.pythonhosted.org", "download.pytorch.org", "download-r2.pytorch.org"}
 
 
 def remote_guard():
@@ -71,15 +74,21 @@ def canonical_name(name):
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+def wheel_origin(url):
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or parsed.hostname not in WHEEL_HOSTS or parsed.username or parsed.password:
+        raise ValueError("Resolver selected an unapproved wheel origin")
+    name = unquote(parsed.path.rsplit("/", 1)[-1])
+    if not name.endswith(".whl") or any(char in name for char in ("/", "\\", ":")) or name.startswith("."):
+        raise ValueError("Only safe resolved wheel filenames are allowed; no source build")
+    return name
+
+
 def resolved_packages(report):
     packages = {}
     for row in report.get("install", []):
         info = row["download_info"]
-        parsed = urlparse(info["url"])
-        if parsed.scheme != "https" or parsed.hostname not in ("files.pythonhosted.org", "download.pytorch.org") or parsed.username or parsed.password:
-            raise ValueError("Resolver selected an unapproved wheel origin")
-        if not parsed.path.endswith(".whl"):
-            raise ValueError("Only resolved wheels are allowed; no source build")
+        wheel_origin(info["url"])
         sha = info.get("archive_info", {}).get("hashes", {}).get("sha256", "")
         if not re.fullmatch(r"[a-f0-9]{64}", sha):
             raise ValueError("Wheel resolution has no SHA256")
@@ -115,6 +124,113 @@ def resolve(out):
                "gpu_seconds": 0, "models_loaded": False, "pytorch_channel": CU_INDEX}
     dump(out / "environment-lock.json", receipt)
     return receipt
+
+
+def read_resolution(receipt_path):
+    receipt_path = Path(receipt_path)
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    if receipt.get("schema") != "planproof-training-environment-v1" or receipt.get("paid_spend_eur") != 0:
+        raise ValueError("Expected a zero-spend resolved environment receipt")
+    report_path = receipt_path.with_name("pip-resolution.json")
+    lock_path = receipt_path.with_name("requirements.lock")
+    if digest(report_path) != receipt.get("report_sha256") or digest(lock_path) != receipt.get("requirements_sha256"):
+        raise ValueError("Resolved report/lock identity changed")
+    packages = resolved_packages(json.loads(report_path.read_text(encoding="utf-8")))
+    if packages != receipt.get("packages"):
+        raise ValueError("Resolved package identities differ from the receipt")
+    expected = "\n".join(f"{name}=={row['version']} --hash=sha256:{row['sha256']}" for name, row in sorted(packages.items())) + "\n"
+    if lock_path.read_text(encoding="utf-8") != expected:
+        raise ValueError("Requirements lock does not exactly describe the resolved wheels")
+    return receipt
+
+
+class WheelRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        wheel_origin(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def download_wheel(url, destination, expected_sha256, remaining_bytes, opener=None):
+    """Bounded streaming download; unverified bytes never become a pip wheel."""
+    wheel_origin(url)
+    if not re.fullmatch(r"[a-f0-9]{64}", expected_sha256) or remaining_bytes <= 0:
+        raise ValueError("Expected wheel SHA256 or remaining download allocation missing")
+    destination = Path(destination)
+    if destination.exists():
+        raise ValueError("Refusing to overwrite a cached wheel")
+    partial = destination.with_name(destination.name + ".partial")
+    if partial.exists():
+        raise ValueError("Refusing to overwrite an unfinished wheel")
+    value = hashlib.sha256()
+    size = 0
+    opener = opener or build_opener(WheelRedirects())
+    try:
+        with opener.open(url, timeout=90) as response:
+            wheel_origin(response.geturl())
+            declared = response.headers.get("Content-Length")
+            if declared is not None and int(declared) > remaining_bytes:
+                raise ValueError("Wheel Content-Length exceeds remaining cache byte budget")
+            with partial.open("xb") as stream:
+                while block := response.read(min(1024 * 1024, remaining_bytes - size + 1)):
+                    size += len(block)
+                    if size > remaining_bytes:
+                        raise ValueError("Wheel stream exceeded cache byte budget")
+                    stream.write(block)
+                    value.update(block)
+        if not size or value.hexdigest() != expected_sha256:
+            raise ValueError("Downloaded wheel SHA256 differs from the frozen resolution")
+        partial.replace(destination)
+        return size
+    except BaseException:
+        # Only this exact newly created sibling is removed; prior verified wheels
+        # and all other directories survive a failed/interrupted cache job.
+        partial.unlink(missing_ok=True)
+        raise
+
+
+def cache_wheels(receipt_path, out, max_bytes=8 * 1024**3):
+    remote_guard()
+    if not 1 <= max_bytes <= 8 * 1024**3:
+        raise ValueError("Wheel cache cap must stay within eight GiB")
+    receipt = read_resolution(receipt_path)
+    out = Path(out)
+    working = Path("/kaggle/working").resolve()
+    if working not in out.resolve().parents:
+        raise ValueError("Wheel cache output must stay in private Kaggle working storage")
+    out.mkdir(parents=True, exist_ok=False)
+    wheelhouse = out / "wheelhouse"
+    wheelhouse.mkdir()
+    if shutil.disk_usage(out).free < max_bytes + 1024**3:
+        raise ValueError("Insufficient disk for bounded wheel cache plus scratch margin")
+    result = {"schema": "planproof-training-wheelcache-v1", "status": "downloading",
+              "environment_lock_sha256": digest(receipt_path), "requirements_sha256": receipt["requirements_sha256"],
+              "max_bytes": max_bytes, "total_bytes": 0, "wheels": {}, "paid_spend_eur": 0,
+              "gpu_seconds": 0, "models_loaded": False, "environment_installed": False,
+              "install": "pip install --no-index --find-links <wheelhouse> --require-hashes -r <requirements.lock>"}
+    dump(out / "wheelcache-receipt.json", result)
+    try:
+        filenames = set()
+        for name, row in sorted(receipt["packages"].items()):
+            filename = wheel_origin(row["url"])
+            if filename in filenames:
+                raise ValueError("Duplicate wheel filename in resolved packages")
+            filenames.add(filename)
+            print(json.dumps({"stage": "cache_wheel", "package": name, "version": row["version"],
+                              "verified_bytes_before": result["total_bytes"]}), flush=True)
+            size = download_wheel(row["url"], wheelhouse / filename, row["sha256"], max_bytes - result["total_bytes"])
+            result["total_bytes"] += size
+            result["wheels"][name] = {"path": f"wheelhouse/{filename}", "version": row["version"],
+                                      "url": row["url"], "sha256": row["sha256"], "bytes": size}
+            dump(out / "wheelcache-receipt.json", result)
+        for filename in ("environment-lock.json", "requirements.lock", "pip-resolution.json"):
+            shutil.copyfile(Path(receipt_path).with_name(filename), out / filename)
+        result["status"] = "complete_verified_not_installed"
+        return result
+    except BaseException as exc:
+        result.update(status="failed", error_type=type(exc).__name__, error=str(exc))
+        raise
+    finally:
+        dump(out / "wheelcache-receipt.json", result)
 
 
 def verify_environment(receipt_path):
@@ -201,6 +317,10 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     resolver = sub.add_parser("resolve")
     resolver.add_argument("--out", type=Path, required=True)
+    cache = sub.add_parser("cache-wheels")
+    cache.add_argument("--environment-lock", type=Path, required=True)
+    cache.add_argument("--out", type=Path, required=True)
+    cache.add_argument("--max-bytes", type=int, default=8 * 1024**3)
     stage = sub.add_parser("stage-model")
     stage.add_argument("--task", choices=MODELS, required=True)
     stage.add_argument("--out", type=Path, required=True)
@@ -210,6 +330,8 @@ def main(argv=None):
     remote_guard()
     if args.command == "resolve":
         result = resolve(args.out)
+    elif args.command == "cache-wheels":
+        result = cache_wheels(args.environment_lock, args.out, args.max_bytes)
     elif args.command == "stage-model":
         result = stage_model(args.task, args.out)
     else:
