@@ -1,9 +1,11 @@
 """Regenerate and verify source-only human packets on a private remote worker."""
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import traceback
+import zipfile
 
 from qualification_runtime_smoke import helpers
 
@@ -44,11 +46,33 @@ def main():
                         '--packet-root', str(out), '--out', '/kaggle/working/packet-browser',
                         '--source-root', str(source), '--require-packets'], check=True, timeout=900)
         receipt['browser_verification'] = json.loads(Path('/kaggle/working/packet-browser/packet-browser-receipt.json').read_text())
+        browser = Path('/kaggle/working/packet-browser')
+        for path in browser.iterdir():
+            if path.is_file() and path.suffix in ('.png', '.json'):
+                shutil.copyfile(path, out/('browser-'+path.name))
+        helper.dump(out/'packet-instructions.json', json.loads((data/'packet-instructions.json').read_text()))
+        (out/'START-HERE.txt').write_text(
+            'PlanProof independent source review packet\n\n'
+            'These are unsealed proposals, not a qualified benchmark. No answer keys or human reviews are prefilled.\n'
+            'Open final-annotation.html in a browser for the first independent annotator.\n'
+            'A different competent reviewer opens final-review.html separately. Each reads the original drawing,\n'
+            'records the answer or missing fact, draws the required source anchors, and exports a draft JSON.\n'
+            'Neither reviewer should see model predictions or the other review before independent export.\n'
+            'Save each export outside this packet and retain reviewer identity and language attestations.\n'
+            'Development and validation packets are separate; keep final sources reserved from inference.\n'
+            'Rights, freshness, language quotas, answerability and label disagreements still require adjudication.\n'
+            'See packet-instructions.json and the project docs/qualification/README.md for merge/seal commands.\n'
+            'Browser verification checks the packet software; it does not certify drawing answers.\n', encoding='utf-8')
         receipt['status'] = 'pending_human_review'
     except Exception as exc:
         receipt.update(status='failed', error_type=type(exc).__name__, error=str(exc)[:300])
         (out/'failure.txt').write_text(traceback.format_exc())
     helper.dump(out/'receipt.json', receipt)
+    if receipt['status'] == 'pending_human_review':
+        with zipfile.ZipFile(out/'review-packets.zip', 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+            for path in sorted(out.iterdir()):
+                if path.is_file() and path.suffix != '.zip':
+                    archive.write(path, path.name)
     print(json.dumps(receipt), flush=True)
 
 
