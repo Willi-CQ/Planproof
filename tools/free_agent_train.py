@@ -13,6 +13,7 @@ from collections import Counter
 import gc
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -382,7 +383,7 @@ def validate_loss_batch(batch, allowed, tokenizer, cfg):
     if inputs.shape[-1] > cfg["max_tokens"]:
         raise ValueError("Processed source example exceeds the frozen token cap")
     supervised = labels != -100
-    allowed = allowed.to(dtype=torch.bool)
+    allowed = torch.as_tensor(allowed, dtype=torch.bool, device=labels.device)
     if not bool(supervised.any()) or not torch.equal(supervised, allowed & attention.bool()):
         raise ValueError("Actual assistant/completion loss mask differs from source target span")
     if not torch.equal(labels[supervised], inputs[supervised]) or bool(supervised[attention == 0].any()):
@@ -460,6 +461,146 @@ def output_probe(model, processor, trainer):
         raise RuntimeError("Nonfinite deterministic adapter probe")
     model.train()
     return values.tolist()
+
+
+def token_distribution(values):
+    if not values:
+        return {"count": 0}
+    values = sorted(values)
+    def percentile(fraction):
+        return values[min(len(values) - 1, max(0, math.ceil(len(values) * fraction) - 1))]
+    return {"count": len(values), "min": values[0], "p50": percentile(0.5), "p90": percentile(0.9),
+            "p95": percentile(0.95), "p99": percentile(0.99), "max": values[-1]}
+
+
+def cpu_admission_binding(args, cfg, admission, base, lock):
+    return {"configuration_sha256": identity(cfg), "data_admission_sha256": identity(admission),
+            "model_receipt_sha256": environment.digest(args.model_root / "model-receipt.json"),
+            "base_revision": base["revision"], "environment_lock_sha256": environment.digest(args.environment_lock),
+            "environment_packages_sha256": identity(lock["packages"]), "driver_sha256": environment.digest(__file__),
+            "environment_helper_sha256": environment.digest(environment.__file__)}
+
+
+def verify_cpu_admission(path, binding, train_count):
+    receipt = read_json(path)
+    if receipt.get("schema") != "planproof-training-cpu-admission-v1" or receipt.get("status") != "admitted_cpu_only":
+        raise ValueError("All-example CPU token/mask admission has not passed")
+    if receipt.get("binding") != binding or receipt.get("examples_scanned") != train_count:
+        raise ValueError("CPU admission belongs to a different source/model/config/environment")
+    if receipt.get("models_loaded") is not False or receipt.get("gpu_attempt_reserved") is not False or receipt.get("cuda_initialized") is not False:
+        raise ValueError("CPU preparation receipt does not preserve the no-model/no-GPU boundary")
+    if receipt.get("failures") or receipt.get("all_prompt_padding_image_masks_verified") is not True:
+        raise ValueError("CPU preparation has unresolved examples or loss masks")
+    return receipt
+
+
+def admit_only(args):
+    """Exact-tokenizer/processor CPU preflight, without constructing any model."""
+    environment.remote_guard()
+    if Path("/kaggle/working").resolve() not in args.out.resolve().parents or args.out.exists():
+        raise ValueError("CPU admission needs fresh private Kaggle output storage")
+    args.out.mkdir(parents=True)
+    cfg = config(args.task)
+    result = {"schema": "planproof-training-cpu-admission-v1", "task": args.task,
+              "status": "preparing_cpu_only", "started_at": utc(), "models_loaded": False,
+              "gpu_attempt_reserved": False, "cuda_initialized": False, "examples_scanned": 0,
+              "qualified": False, "real_plan_accuracy_claim": False, "failures": [], "paid_spend_eur": 0,
+              "truncation_enabled": False, "token_cap": cfg["max_tokens"]}
+    try:
+        lock = environment.verify_environment(args.environment_lock)
+        rows, admission = admit_data(args.task, args.data_root, args.manifest)
+        base = environment.verify_model(args.task, args.model_root)
+        result["binding"] = cpu_admission_binding(args, cfg, admission, base, lock)
+        result["data_admission"] = admission
+        offline_boundary()
+        import torch
+        from transformers import AutoProcessor, AutoTokenizer
+        from trl.chat_template_utils import get_training_chat_template, has_generation_markers
+        from trl.data_utils import prepare_multimodal_messages
+        from trl.trainer.sft_trainer import DataCollatorForLanguageModeling, DataCollatorForVisionLanguageModeling
+
+        if args.task == "router":
+            processor = AutoTokenizer.from_pretrained(str(args.model_root), local_files_only=True, trust_remote_code=False)
+        else:
+            processor = AutoProcessor.from_pretrained(str(args.model_root), local_files_only=True, trust_remote_code=False,
+                                                     min_pixels=65536, max_pixels=cfg["max_image_pixels"])
+        tokenizer = processor.tokenizer if hasattr(processor, "tokenizer") else processor
+        if tokenizer.pad_token_id is None:
+            tokenizer.pad_token = tokenizer.eos_token
+        tokenizer.padding_side = "right"
+        native = processor.chat_template
+        training = native
+        if args.task == "vision" and not has_generation_markers(native):
+            training = get_training_chat_template(processor)
+        if not isinstance(native, str) or not isinstance(training, str) or not training:
+            raise ValueError("Expected exact recognized native/training chat templates")
+        result.update(native_template_sha256=hashlib.sha256(native.encode()).hexdigest(),
+                      training_template_sha256=hashlib.sha256(training.encode()).hexdigest(),
+                      built_in_collator=True)
+        if args.task == "router":
+            collator = DataCollatorForLanguageModeling(pad_token_id=tokenizer.pad_token_id, completion_only_loss=True)
+            dataset = rows
+        else:
+            collator = DataCollatorForVisionLanguageModeling(processor=processor, assistant_only_loss=True,
+                                                            completion_only_loss=False, max_length=None, chat_template=training)
+            dataset = project_dataset(args.task, rows, args.data_root)
+        lengths = []
+        targets = []
+        families = {}
+        for index, row in enumerate(rows):
+            entry = {"id": row["id"], "scene_family": row["scene_family"], "language": row["language"]}
+            try:
+                if args.task == "router":
+                    prefix = tokenizer.apply_chat_template(row["prompt"], tokenize=True, add_generation_prompt=True, truncation=False)
+                    complete = tokenizer.apply_chat_template(row["prompt"] + row["completion"], tokenize=True,
+                                                             add_generation_prompt=False, truncation=False)
+                    if complete[:len(prefix)] != prefix or len(prefix) >= len(complete):
+                        raise ValueError("Router native chat template does not preserve a nonempty completion prefix")
+                    mask = [0] * len(prefix) + [1] * (len(complete) - len(prefix))
+                    batch = collator([{"input_ids": complete, "completion_mask": mask}])
+                    allowed = torch.tensor([mask])
+                    target = row["completion"][0]["content"]
+                else:
+                    item = dataset[index]
+                    batch = collator([item])
+                    messages = prepare_multimodal_messages(item["messages"], images=item["images"])
+                    inspected = processor.apply_chat_template([messages], chat_template=training, tokenize=True,
+                                                               return_dict=True, return_tensors="pt", return_assistant_tokens_mask=True,
+                                                               processor_kwargs={"padding": True, "padding_side": "right", "truncation": False,
+                                                                                 "max_length": None, "add_special_tokens": False})
+                    if not torch.equal(inspected["input_ids"], batch["input_ids"]):
+                        raise ValueError("Built-in visual collator changed the inspected source token stream")
+                    allowed = inspected["assistant_masks"]
+                    target = next(m["content"] for m in row["messages"] if m["role"] == "assistant")
+                count = int(batch["input_ids"].shape[-1])
+                entry["tokens"] = count
+                lengths.append(count)
+                families.setdefault(row["scene_family"], []).append(count)
+                check = validate_loss_batch(batch, allowed, tokenizer, cfg)
+                decoded = tokenizer.decode(batch["labels"][batch["labels"] != -100], skip_special_tokens=False)
+                if target not in decoded:
+                    raise ValueError("Source assistant target was altered or truncated")
+                targets.append(check["supervised_tokens"])
+            except Exception as exc:
+                entry.update(error_type=type(exc).__name__, reason=str(exc))
+                result["failures"].append(entry)
+            result["examples_scanned"] += 1
+            if (index + 1) % 100 == 0:
+                print(json.dumps({"stage": "cpu_token_mask_admission", "task": args.task,
+                                  "scanned": index + 1, "failures": len(result["failures"])}), flush=True)
+        result.update(token_distribution=token_distribution(lengths), supervised_token_distribution=token_distribution(targets),
+                      tokens_by_family={key: token_distribution(value) for key, value in families.items()},
+                      all_prompt_padding_image_masks_verified=not result["failures"], cuda_initialized=torch.cuda.is_initialized())
+        if result["cuda_initialized"]:
+            raise RuntimeError("CPU admission unexpectedly initialized CUDA")
+        result["status"] = "rejected_cpu_only" if result["failures"] else "admitted_cpu_only"
+        return result
+    except BaseException as exc:
+        result.update(status="failed_cpu_only", error_type=type(exc).__name__, error=str(exc), traceback=traceback.format_exc())
+        raise
+    finally:
+        result["completed_at"] = utc()
+        environment.dump(args.out / "cpu-admission.json", result)
 
 
 def make_trainer(cfg, model, processor, dataset, out, callback):
@@ -545,6 +686,8 @@ def safety_callback(cfg, started, elapsed_before, binding, smoke, expected_resum
 
 def run(args):
     environment.remote_guard()
+    if args.admit_only:
+        return admit_only(args)
     started = time.monotonic()
     cfg = config(args.task)
     previous_signal = signal.getsignal(signal.SIGALRM)
@@ -571,9 +714,11 @@ def run(args):
         lock = environment.verify_environment(args.environment_lock)
         rows, admission = admit_data(args.task, args.data_root, args.manifest)
         base = environment.verify_model(args.task, args.model_root)
+        cpu_proof = verify_cpu_admission(args.admission_receipt, cpu_admission_binding(args, cfg, admission, base, lock), len(rows))
         devices = allocated_devices()
         binding = identity({"config": cfg, "data": admission, "base": base,
-                            "environment": lock, "driver_sha256": environment.digest(__file__),
+                            "environment": lock, "cpu_admission_sha256": environment.digest(args.admission_receipt),
+                            "driver_sha256": environment.digest(__file__),
                             "environment_helper_sha256": environment.digest(environment.__file__)})
         resume_id = read_json(args.out / "training-receipt.json").get("attempt_id") if args.resume else None
         checkpoint = args.resume
@@ -588,6 +733,8 @@ def run(args):
                       data_admission=admission, model_receipt_sha256=environment.digest(args.model_root / "model-receipt.json"),
                       environment_lock_sha256=environment.digest(args.environment_lock), allocated_devices=devices,
                       source_sha256=environment.digest(__file__), prior_elapsed_wall_seconds=elapsed_before)
+        report["cpu_admission_sha256"] = environment.digest(args.admission_receipt)
+        report["cpu_admission_token_distribution"] = cpu_proof["token_distribution"]
         environment.dump(args.out / "training-receipt.json", report)
         offline_boundary()
         import torch
@@ -688,12 +835,27 @@ def cli(argv=None):
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--model-root", type=Path, required=True)
     parser.add_argument("--environment-lock", type=Path, required=True)
-    parser.add_argument("--quota-ledger", type=Path, required=True)
+    parser.add_argument("--quota-ledger", type=Path)
+    parser.add_argument("--admission-receipt", type=Path)
+    parser.add_argument("--admit-only", action="store_true", help="CPU tokenizer/processor masks and lengths only; never load weights or reserve an attempt")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--smoke-only", action="store_true", help="One real optimizer step plus saved/reloaded checkpoint; retained as same attempt")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if not args.admit_only and (args.quota_ledger is None or args.admission_receipt is None):
+        parser.error("Training requires --quota-ledger and a passed --admission-receipt from CPU preparation")
+    if args.admit_only and (args.resume or args.smoke_only):
+        parser.error("CPU admission cannot resume or execute a training smoke")
+    return args
+
+
+def main(argv=None):
+    args = cli(argv)
+    result = run(args)
+    print(json.dumps({"status": result["status"], "task": args.task, "qualified": False}), flush=True)
+    if args.admit_only and result["status"] != "admitted_cpu_only":
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":
-    run(cli())
+    main()

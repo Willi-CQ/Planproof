@@ -209,13 +209,68 @@ def test_model_recipes_do_not_quantize_qwen35_or_train_vision_encoder():
 def test_cli_guard_runs_before_any_heavy_model_import(monkeypatch, tmp_path):
     args = train.cli(["--task", "router", "--data-root", str(tmp_path), "--manifest", str(tmp_path / "manifest.json"),
                       "--model-root", str(tmp_path), "--environment-lock", str(tmp_path / "lock.json"),
-                      "--quota-ledger", str(tmp_path / "ledger.json"), "--out", str(tmp_path / "output")])
+                      "--quota-ledger", str(tmp_path / "ledger.json"), "--admission-receipt", str(tmp_path / "admitted.json"),
+                      "--out", str(tmp_path / "output")])
     def denied():
         raise RuntimeError("remote-only engineering fixture")
     monkeypatch.setattr(train.environment, "remote_guard", denied)
     with pytest.raises(RuntimeError, match="remote-only"):
         train.run(args)
     assert not args.out.exists()
+
+
+def test_cpu_mode_needs_no_quota_and_cannot_execute_a_smoke(tmp_path):
+    argv = ["--task", "router", "--data-root", str(tmp_path), "--manifest", str(tmp_path / "manifest.json"),
+            "--model-root", str(tmp_path), "--environment-lock", str(tmp_path / "lock.json"),
+            "--out", str(tmp_path / "cpu-output"), "--admit-only"]
+    args = train.cli(argv)
+    assert args.quota_ledger is None and args.admit_only
+    with pytest.raises(SystemExit):
+        train.cli(argv + ["--smoke-only"])
+    with pytest.raises(SystemExit):
+        train.cli([value for value in argv if value != "--admit-only"])
+
+
+def test_cpu_admission_branch_precedes_gpu_allocation_and_model_loader(tmp_path, monkeypatch):
+    args = train.cli(["--task", "vision", "--data-root", str(tmp_path), "--manifest", str(tmp_path / "manifest.json"),
+                      "--model-root", str(tmp_path), "--environment-lock", str(tmp_path / "lock.json"),
+                      "--out", str(tmp_path / "cpu-output"), "--admit-only"])
+    monkeypatch.setattr(train.environment, "remote_guard", lambda: None)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("CPU preparation reached a GPU/model/ledger operation")
+    monkeypatch.setattr(train, "allocated_devices", forbidden)
+    monkeypatch.setattr(train, "load_training_model", forbidden)
+    monkeypatch.setattr(train, "reserve_attempt", forbidden)
+    monkeypatch.setattr(train, "admit_only", lambda args: {"status": "admitted_cpu_only"})
+    assert train.run(args)["status"] == "admitted_cpu_only"
+
+
+def test_training_requires_complete_cpu_proof_with_identical_source_bindings(tmp_path):
+    path = tmp_path / "cpu-admission.json"
+    binding = {"configuration_sha256": "a" * 64, "base_revision": "pinned-engineering-fixture"}
+    receipt = {"schema": "planproof-training-cpu-admission-v1", "status": "admitted_cpu_only", "binding": binding,
+               "examples_scanned": 3000, "models_loaded": False, "gpu_attempt_reserved": False,
+               "cuda_initialized": False, "failures": [], "all_prompt_padding_image_masks_verified": True}
+    train.environment.dump(path, receipt)
+    assert train.verify_cpu_admission(path, binding, 3000) == receipt
+    with pytest.raises(ValueError, match="different source"):
+        train.verify_cpu_admission(path, binding, 2999)
+    with pytest.raises(ValueError, match="different source"):
+        train.verify_cpu_admission(path, {**binding, "configuration_sha256": "b" * 64}, 3000)
+    for key, value in (("status", "rejected_cpu_only"), ("failures", [{"id": "over-cap"}]), ("models_loaded", True),
+                       ("cuda_initialized", True), ("gpu_attempt_reserved", True)):
+        changed = deepcopy(receipt)
+        changed[key] = value
+        train.environment.dump(path, changed)
+        with pytest.raises(ValueError):
+            train.verify_cpu_admission(path, binding, 3000)
+
+
+def test_token_report_counts_entire_untruncated_distribution():
+    assert train.token_distribution([]) == {"count": 0}
+    report = train.token_distribution(list(range(1, 101)))
+    assert report == {"count": 100, "min": 1, "p50": 50, "p90": 90, "p95": 95, "p99": 99, "max": 100}
+    assert train.token_distribution([3000, 800, 1025])["max"] == 3000
 
 
 def test_actual_tensor_mask_excludes_prompt_image_padding_and_requires_end_turn():
