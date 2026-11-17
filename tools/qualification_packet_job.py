@@ -31,6 +31,7 @@ def main():
         from qualification.review import build_review
         from qualification.records import source_path
         receipt['source_data_receipt_sha256'] = helper.digest(data/'receipt.json')
+        helper.dump(out/'source-preparation-receipt.json', origin)
         receipt['packets'] = []
         for split in ('development', 'validation', 'final'):
             path = data/(split+'-draft.json')
@@ -75,6 +76,9 @@ def main():
             'Save each export outside this packet and retain reviewer identity and language attestations.\n'
             'Development and validation packets are separate; keep final sources reserved from inference.\n'
             'Rights, freshness, language quotas, answerability and label disagreements still require adjudication.\n'
+            'Read source-preparation-receipt.json for the exact quota deficits, language excesses and inherited\n'
+            'group audit. Family counts alone do not satisfy the qualification protocol. The required16genuine\n'
+            'unanswerable cases and reviewed zero cases must be established before freezing the final cohort.\n'
             'See packet-instructions.json and the project docs/qualification/README.md for merge/seal commands.\n'
             'Browser verification checks the packet software; it does not certify drawing answers.\n', encoding='utf-8')
         receipt['status'] = 'pending_human_review'
