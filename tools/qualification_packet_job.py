@@ -1,0 +1,56 @@
+"""Regenerate and verify source-only human packets on a private remote worker."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import traceback
+
+from qualification_runtime_smoke import helpers
+
+
+def main():
+    helper = helpers()
+    out = Path('/kaggle/working/review-packets')
+    out.mkdir(exist_ok=False)
+    receipt = {'schema':'planproof-source-packet-build-v1', 'qualified':False,
+               'human_reviews_created':0, 'final_inference_performed':False, 'new_paid_eur':0}
+    try:
+        source = helper.source_tree()
+        roots = helper.mounted('qualification-results/packet-instructions.json', kind='notebooks')
+        if not roots:
+            raise FileNotFoundError('Attach completed source-only data preparation output')
+        data = roots[0].parent
+        origin = json.loads((data/'receipt.json').read_text())
+        if origin.get('status') != 'completed' or origin.get('final_inference_performed') is not False:
+            raise ValueError('Data preparation did not close successfully without final inference')
+        helper.command([sys.executable, '-m', 'pip', 'install', 'PyMuPDF>=1.26,<2', 'Pillow==12.3.0'],
+                       Path('/tmp'), out/'dependencies.log', timeout=300)
+        sys.path.insert(0, str(source/'tools'))
+        from qualification.review import build_review
+        receipt['source_data_receipt_sha256'] = helper.digest(data/'receipt.json')
+        receipt['packets'] = []
+        for split in ('development', 'validation', 'final'):
+            path = data/(split+'-draft.json')
+            manifest = json.loads(path.read_text())
+            helper.dump(out/path.name, manifest)
+            if not manifest['cases']:
+                continue
+            for role in ('annotation', 'review'):
+                result = build_review(manifest, data, out/f'{split}-{role}.html', role=role)
+                receipt['packets'].append({'split':split, **result})
+        if not receipt['packets']:
+            raise ValueError('No source cases available for independent human review')
+        subprocess.run([sys.executable, str(source/'tools/qualification_packet_browser.py'),
+                        '--packet-root', str(out), '--out', '/kaggle/working/packet-browser',
+                        '--source-root', str(source), '--require-packets'], check=True, timeout=900)
+        receipt['browser_verification'] = json.loads(Path('/kaggle/working/packet-browser/packet-browser-receipt.json').read_text())
+        receipt['status'] = 'pending_human_review'
+    except Exception as exc:
+        receipt.update(status='failed', error_type=type(exc).__name__, error=str(exc)[:300])
+        (out/'failure.txt').write_text(traceback.format_exc())
+    helper.dump(out/'receipt.json', receipt)
+    print(json.dumps(receipt), flush=True)
+
+
+if __name__ == '__main__':
+    main()
