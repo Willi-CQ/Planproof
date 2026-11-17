@@ -41,6 +41,63 @@ def test_complete_runtime_hashes_copy_and_internal_links(tmp_path):
         prebuilt.verify_runtime_tree(root,manifest)
 
 
+def test_materialized_library_aliases_survive_observed_kaggle_symlink_dropping_transport(tmp_path):
+    # Actual CPU transport diagnostic20261117: all55 regular file hashes survived,
+    # all10SO symlinks disappeared, and no other paths changed. Recreate that rule.
+    source=tmp_path/'source.tar.gz'
+    entries=[('bundle/llama-server','file',b'fake never executed')]
+    for stem in ('ggml-base','ggml','llama-common','llama','mtmd'):
+        entries.extend([(f'bundle/lib{stem}.so.1.0.0','file',f'owned {stem} library'.encode()),
+                        (f'bundle/lib{stem}.so','link',f'lib{stem}.so.1.0.0'),
+                        (f'bundle/lib{stem}.so.1','link',f'lib{stem}.so.1.0.0')])
+    archive(source,entries)
+    root=tmp_path/'runtime'
+    prebuilt.safe_extract(source,root,'bundle',{'entries':0,'bytes':0})
+    original_manifest=prebuilt.runtime_tree(root)
+    expected_links=original_manifest['symlinks']
+    assert len(expected_links)==10
+    lost_links=tmp_path/'observed-old-transport'
+    lost_links.mkdir()
+    for path in root.iterdir():
+        if not path.is_symlink():
+            (lost_links/path.name).write_bytes(path.read_bytes())
+    with pytest.raises(ValueError,match='hashes'):
+        prebuilt.verify_runtime_tree(lost_links,original_manifest)
+    records=prebuilt.materialize_runtime_links(root)
+    manifest=prebuilt.runtime_tree(root)
+    assert len(records)==10 and manifest['symlinks']=={}
+    for row in records:
+        assert row['original_symlink']==expected_links[row['path']]
+        assert (root/row['path']).read_bytes()==(root/row['resolved_source']).read_bytes()
+        assert row['sha256']==manifest['files'][row['path']]
+    transported=tmp_path/'transported'
+    transported.mkdir()
+    for path in root.iterdir():
+        if not path.is_symlink():
+            (transported/path.name).write_bytes(path.read_bytes())
+    assert prebuilt.verify_runtime_tree(transported,manifest)==manifest
+    (transported/'unapproved.so').write_bytes(b'arbitrary extra')
+    with pytest.raises(ValueError,match='hashes'):
+        prebuilt.verify_runtime_tree(transported,manifest)
+
+
+def test_materialization_respects_expanded_budget_and_refuses_external_links(tmp_path,monkeypatch):
+    root=tmp_path/'runtime'
+    root.mkdir()
+    (root/'llama-server').write_bytes(b'fake')
+    (root/'lib.so.1').write_bytes(b'owned library')
+    (root/'lib.so').symlink_to('lib.so.1')
+    monkeypatch.setattr(prebuilt,'EXPANDED_CAP',20)
+    with pytest.raises(ValueError,match='budget'):
+        prebuilt.materialize_runtime_links(root)
+    assert (root/'lib.so').is_symlink()
+    (root/'lib.so').unlink()
+    (tmp_path/'outside.so').write_bytes(b'external')
+    (root/'lib.so').symlink_to('../outside.so')
+    with pytest.raises(ValueError,match='trusted'):
+        prebuilt.materialize_runtime_links(root)
+
+
 @pytest.mark.parametrize('entries',[
     [('../escape','file',b'bad')], [('/bundle/escape','file',b'bad')],
     [('bundle/link','link','../../outside')], [('bundle/link','link','/outside')],

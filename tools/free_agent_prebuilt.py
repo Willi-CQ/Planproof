@@ -150,6 +150,42 @@ def verify_runtime_tree(root,expected):
     return actual
 
 
+def materialize_runtime_links(root):
+    """Kaggle drops output symlinks: bind each audited alias to exact target bytes."""
+    root=Path(root).resolve()
+    before=runtime_tree(root)
+    targets=[]
+    total=sum((root/name).stat().st_size for name in before['files'])
+    for name,link in sorted(before['symlinks'].items()):
+        path=root/name
+        target=path.resolve(strict=True)
+        if root not in target.parents or not target.is_file() or target.is_symlink():
+            raise ValueError('Only audited internal regular-file aliases can be materialized')
+        total+=target.stat().st_size
+        targets.append((name,link,target,digest(target)))
+    if total>EXPANDED_CAP or len(before['files'])+len(targets)>ENTRY_CAP:
+        raise ValueError('Materialized runtime exceeds expanded-byte/entry budget')
+    records=[]
+    for index,(name,link,target,expected) in enumerate(targets):
+        path=root/name
+        temporary=path.parent/f'.planproof-materialized-{index}.tmp'
+        if temporary.exists() or temporary.is_symlink():
+            raise ValueError('Materialization scratch path already exists')
+        with target.open('rb') as source,temporary.open('xb') as output:
+            shutil.copyfileobj(source,output,1024*1024)
+        temporary.chmod(target.stat().st_mode&0o777)
+        if digest(temporary)!=expected:
+            raise ValueError('Materialized runtime alias hash differs from source target')
+        path.unlink()
+        temporary.replace(path)
+        records.append({'path':name,'original_symlink':link,'resolved_source':target.relative_to(root).as_posix(),
+                        'sha256':expected,'bytes':path.stat().st_size})
+    after=runtime_tree(root)
+    if after['symlinks'] or after['files']!={**before['files'],**{row['path']:row['sha256'] for row in records}}:
+        raise ValueError('Materialization changed an unrelated runtime file')
+    return records
+
+
 def copy_runtime_tree(source,destination,expected):
     verify_runtime_tree(source,expected)
     shutil.copytree(source,destination,symlinks=True)
@@ -210,6 +246,8 @@ def prepare(out):
         if not server.is_file():
             raise ValueError('Official distribution lacks llama-server')
         server.chmod(0o755)
+        receipt['materialized_aliases']=materialize_runtime_links(out/'runtime')
+        receipt['transport_contract']='Exact regular files only: Kaggle output transport drops symbolic links'
         with tempfile.TemporaryDirectory(prefix='planproof-release-source-') as scratch:
             source=Path(scratch)
             for args in (['git','init'],['git','remote','add','origin','https://github.com/ggml-org/llama.cpp.git'],
