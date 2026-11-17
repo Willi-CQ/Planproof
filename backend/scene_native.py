@@ -2,6 +2,7 @@
 
 from io import BytesIO
 import math
+import unicodedata
 
 from PIL import Image
 import pymupdf
@@ -67,8 +68,17 @@ def visible_lines(page):
                     if max(high-low for low,high in crop.getextrema())<4:
                         continue  # White-on-white and other flat, invisible text.
                     lines.append({"text": text[:1000], "bbox": [v * 1000 / (page.width if i % 2 == 0 else page.height) for i, v in enumerate(box)], "visible": True})
+        # Rendering modes can duplicate text, including separate fill/stroke
+        # spans. Deduplicate only coincident text, never two real repeated labels.
+        unique = []
+        for line in lines:
+            same = ''.join(unicodedata.normalize('NFKC', line['text']).casefold().split())
+            if any(same == ''.join(unicodedata.normalize('NFKC', other['text']).casefold().split())
+                   and max(abs(a - b) for a, b in zip(line['bbox'], other['bbox'])) < .5 for other in unique):
+                continue
+            unique.append(line)
         # No silently truncated inventory: callers can mark coverage partial.
-        return tuple(lines)
+        return tuple(unique)
 
 
 def tables(page, visible=None):

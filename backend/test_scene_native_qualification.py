@@ -1,0 +1,257 @@
+"""Native-source and optional OCR invariants; execute on remote workers only."""
+from hashlib import sha256
+from io import BytesIO
+import json
+from types import SimpleNamespace
+
+from PIL import Image
+import pymupdf
+import pytest
+
+from app import Page
+from scene_contracts import DrawingScene, Fact
+from scene_geometry import boundary_regions
+from scene_native_rooms import assign_membership
+from scene_ocr import read as read_ocr, recipe as ocr_recipe
+from scene_query import MissingEvidence, QueryPlan, execute
+from scene_readers import build_scene, recipe
+
+
+def pdf_page(draw, rotate=0, crop=None):
+    with pymupdf.open() as doc:
+        pdf = doc.new_page(width=300, height=240)
+        draw(pdf)
+        if crop:
+            pdf.set_cropbox(crop)
+        pdf.set_rotation(rotate)
+        raw = doc.tobytes()
+        raster = pdf.get_pixmap()
+        return Page(raster.tobytes('png'), {}, raster.width, raster.height,
+                    sha256(raw).hexdigest(), sha256(raster.samples).hexdigest(), pdf_bytes=raw)
+
+
+def printed_room(pdf):
+    pdf.draw_rect([20, 30, 200, 200], color=(0, 0, 0), width=.8)
+    pdf.insert_text((50, 80), '2.09')
+    pdf.insert_text((50, 100), 'Reduit')
+    pdf.insert_text((50, 120), '12.5 m2')
+
+
+def numbered_area(number):
+    return QueryPlan.model_validate({'queries': {'q': {'operation': 'sum', 'selection': {'category': 'room', 'number': number},
+                                                      'quantity': 'm2'}}, 'unit': 'm2'})
+
+
+def test_outline_only_room_has_printed_quantity_and_original_boundary():
+    page = pdf_page(printed_room)
+    assert not page.vector_regions  # No cached legacy fill-path proposals.
+    result = build_scene(page, 0, recipe())
+    rooms = [fact for fact in result.objects if fact.category == 'room']
+    assert len(rooms) == 1
+    assert rooms[0].number == '2.09' and rooms[0].label == 'Reduit'
+    assert execute(result, numbered_area('2.09'))['value'] == 12.5
+    assert any(fact.category == 'boundary' and fact.id in rooms[0].evidence_ids for fact in result.objects)
+    assert next(row for row in result.coverage if row.category == 'room').status == 'partial'
+
+
+@pytest.mark.parametrize('rotation', [0, 90, 180, 270])
+def test_outline_room_survives_rotation_and_crop_in_original_frame(rotation):
+    page = pdf_page(printed_room, rotate=rotation, crop=pymupdf.Rect(10, 20, 270, 220))
+    result = build_scene(page, 0, recipe())
+    assert execute(result, numbered_area('2.09'))['value'] == 12.5
+    for fact in result.objects:
+        assert 0 <= fact.bbox[0] < fact.bbox[2] <= page.width
+        assert 0 <= fact.bbox[1] < fact.bbox[3] <= page.height
+    assert result.source_sha256 == page.source_sha256
+
+
+def test_compound_disjoint_stroke_paths_produce_two_distinct_rooms():
+    def draw(pdf):
+        shape = pdf.new_shape()
+        shape.draw_rect([10, 20, 130, 210])
+        shape.draw_rect([160, 20, 290, 210])
+        shape.finish(color=(0, 0, 0), width=.8)
+        shape.commit()
+        for x, number, name, area in [(35, '1.01', 'Office', '18 m2'), (180, '1.02', 'Kitchen', '24 m2')]:
+            pdf.insert_text((x, 70), number)
+            pdf.insert_text((x, 90), name)
+            pdf.insert_text((x, 110), area)
+    page = pdf_page(draw)
+    result = build_scene(page, 0, recipe())
+    assert execute(result, numbered_area('1.01'))['value'] == 18
+    assert execute(result, numbered_area('1.02'))['value'] == 24
+    assert len([fact for fact in result.objects if fact.category == 'room']) == 2
+
+
+def test_concave_outline_keeps_actual_polygon_and_no_invented_scale():
+    def draw(pdf):
+        shape = pdf.new_shape()
+        shape.draw_polyline([(20, 20), (250, 20), (250, 100), (120, 100), (120, 210), (20, 210), (20, 20)])
+        shape.finish(color=(0, 0, 0), width=.8)
+        shape.commit()
+        pdf.insert_text((45, 60), '1.01')
+        pdf.insert_text((45, 80), 'Office')
+    result = build_scene(pdf_page(draw), 0, recipe())
+    room = next(fact for fact in result.objects if fact.category == 'room')
+    assert len(room.polygon) >= 7 and not room.quantities
+    with pytest.raises(MissingEvidence):
+        execute(result, numbered_area('1.01'))
+
+
+def test_open_outline_does_not_invent_closure_or_room_area():
+    def draw(pdf):
+        for first, last in [((20, 20), (250, 20)), ((250, 20), (250, 210)), ((250, 210), (20, 210))]:
+            pdf.draw_line(first, last)
+        pdf.insert_text((60, 80), '1.01')
+        pdf.insert_text((60, 100), 'Office')
+        pdf.insert_text((60, 120), '18 m2')
+    result = build_scene(pdf_page(draw), 0, recipe())
+    assert not any(fact.category == 'room' for fact in result.objects)
+
+
+def test_holed_compound_path_is_not_filled_as_a_solid_room():
+    def draw(pdf):
+        shape = pdf.new_shape()
+        shape.draw_rect([10, 20, 290, 220])
+        shape.draw_rect([100, 90, 180, 150])
+        shape.finish(color=(0, 0, 0), fill=(.9, .9, .9), even_odd=True)
+        shape.commit()
+    page = pdf_page(draw)
+    regions = boundary_regions(page)
+    assert regions == []
+
+
+def test_two_printed_quantities_in_one_room_remain_ambiguous():
+    def draw(pdf):
+        printed_room(pdf)
+        pdf.insert_text((50, 145), '14.0 m2')
+    result = build_scene(pdf_page(draw), 0, recipe())
+    room = next(fact for fact in result.objects if fact.category == 'room')
+    assert not room.quantities and room.attributes['quantity_ambiguous']
+    with pytest.raises(MissingEvidence):
+        execute(result, numbered_area('2.09'))
+
+
+def test_multiple_room_numbers_inside_one_boundary_do_not_get_shared_quantity():
+    def draw(pdf):
+        printed_room(pdf)
+        pdf.insert_text((120, 150), '2.10')
+    result = build_scene(pdf_page(draw), 0, recipe())
+    assert not any(fact.category == 'room' for fact in result.objects)
+
+
+def test_fixture_membership_refuses_overlap_and_records_boundary_proposals():
+    result = DrawingScene(key='fixture', source_sha256='source', raster_sha256='raster', page_index=0,
+                          width=100, height=100, recipe={}, objects=[
+                              Fact(id='left', category='room', bbox=[0, 0, 50, 100], polygon=[[0, 0], [50, 0], [50, 100], [0, 100]], reader='fixture', method='vector'),
+                              Fact(id='right', category='room', bbox=[50, 0, 100, 100], polygon=[[50, 0], [100, 0], [100, 100], [50, 100]], reader='fixture', method='vector'),
+                              Fact(id='door', category='door', bbox=[45, 40, 55, 55], reader='fixture', method='detected'),
+                              Fact(id='sink', category='sink', bbox=[10, 10, 20, 20], reader='fixture', method='detected')])
+    assign_membership(result)
+    door = next(fact for fact in result.objects if fact.id == 'door')
+    sink = next(fact for fact in result.objects if fact.id == 'sink')
+    assert door.parent is None and door.attributes['membership_unresolved']
+    assert door.relations['opens_to'] == ['left', 'right']
+    assert sink.parent == 'left' and not sink.attributes['membership_unresolved']
+    assert next(row for row in result.coverage if row.category == 'relation:opens_to').status == 'partial'
+
+
+def image_page():
+    stream = BytesIO()
+    Image.new('RGB', (300, 200), 'white').save(stream, format='PNG')
+    return Page(stream.getvalue(), {}, 300, 200, 'source', 'raster')
+
+
+def ocr_capsule(tmp_path):
+    executable = tmp_path / 'tesseract'
+    executable.write_bytes(b'not executable; injected runner only')
+    data = tmp_path / 'tessdata'
+    data.mkdir()
+    language = data / 'eng.traineddata'
+    language.write_bytes(b'synthetic resource for hash checks')
+    body = {'task': 'drawing-ocr-v1', 'engine': 'tesseract', 'executable': 'tesseract', 'languages': ['eng'],
+            'files': {'tesseract': sha256(executable.read_bytes()).hexdigest(),
+                      'tessdata/eng.traineddata': sha256(language.read_bytes()).hexdigest()}}
+    (tmp_path / 'capsule.json').write_text(json.dumps(body))
+    return tmp_path
+
+
+def tsv(text='Office', confidence='96', x='20', y='30', width='45', height='12'):
+    return 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n' + \
+           f'5\t1\t1\t1\t1\t1\t{x}\t{y}\t{width}\t{height}\t{confidence}\t{text}\n'
+
+
+def test_ocr_is_explicitly_disabled_without_capsule(monkeypatch):
+    monkeypatch.delenv('PLANPROOF_SCENE_OCR_CAPSULE', raising=False)
+    def forbidden(*args, **kwargs):
+        pytest.fail('Disabled OCR invoked executable')
+    assert read_ocr(image_page(), runner=forbidden)['status'] == 'disabled'
+
+
+def test_pinned_ocr_is_source_bound_partial_and_does_not_inherit_credentials(tmp_path, monkeypatch):
+    capsule = ocr_capsule(tmp_path)
+    monkeypatch.setenv('GEMINI_API_KEY', 'synthetic credential')
+    def runner(command, **kwargs):
+        assert command[0] == str(capsule / 'tesseract')
+        assert 'GEMINI_API_KEY' not in kwargs['env']
+        assert kwargs['timeout'] == 30 and kwargs.get('shell') is None
+        assert command[-1] == 'tsv'
+        return SimpleNamespace(returncode=0, stdout=tsv())
+    result = read_ocr(image_page(), capsule, runner)
+    assert result['status'] == 'partial' and result['source_sha256'] == 'source'
+    assert result['raster_sha256'] == 'raster' and result['lines'][0]['text'] == 'Office'
+    assert result['lines'][0]['bbox'] == pytest.approx([20 / 300 * 1000, 150, 65 / 300 * 1000, 210])
+    assert ocr_recipe(capsule)['enabled']
+
+
+def test_ocr_changed_resource_invalidates_recipe_and_never_executes(tmp_path):
+    capsule = ocr_capsule(tmp_path)
+    original = ocr_recipe(capsule)
+    (capsule / 'tessdata/eng.traineddata').write_bytes(b'changed')
+    def forbidden(*args, **kwargs):
+        pytest.fail('Unverified OCR resource executed')
+    assert read_ocr(image_page(), capsule, forbidden)['status'] == 'unavailable'
+    assert ocr_recipe(capsule) != original
+
+
+@pytest.mark.parametrize('output', [tsv(confidence='15'), tsv(x='-3'), tsv(width='400')])
+def test_ocr_low_confidence_or_out_of_source_output_never_claims_complete(tmp_path, output):
+    capsule = ocr_capsule(tmp_path)
+    result = read_ocr(image_page(), capsule, lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=output))
+    assert result['status'] in ('partial', 'unavailable')
+    assert result['lines'] == []
+
+
+def test_ocr_does_not_establish_zero_or_complete_text_inventory(tmp_path, monkeypatch):
+    capsule = ocr_capsule(tmp_path)
+    monkeypatch.setenv('PLANPROOF_SCENE_OCR_CAPSULE', str(capsule))
+    monkeypatch.setattr('scene_ocr.subprocess.run', lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=tsv()))
+    result = build_scene(image_page(), 0, recipe())
+    text = next(fact for fact in result.objects if fact.category == 'text')
+    assert text.attributes['ocr_proposal'] and text.evidence_ids == ['page']
+    assert all(row.status != 'searched' for row in result.coverage if row.category == 'text')
+    assert not any(row.category == 'room' and row.status == 'searched' for row in result.coverage)
+
+
+def test_apartment_label_and_room_enclosure_create_transitive_membership():
+    def draw(pdf):
+        pdf.draw_rect([10, 10, 290, 230], color=(.8, 0, 0))
+        pdf.draw_rect([30, 50, 250, 210], color=(0, 0, 0))
+        pdf.insert_text((35, 35), 'App. B')
+        pdf.insert_text((60, 95), '1.01')
+        pdf.insert_text((60, 115), 'Kitchen')
+        pdf.insert_text((60, 135), '24 m2')
+    page = pdf_page(draw)
+    result = build_scene(page, 0, recipe())
+    room = next(fact for fact in result.objects if fact.category == 'room')
+    apartment = next(fact for fact in result.objects if fact.category == 'apartment')
+    assert apartment.number == 'B' and room.parent == apartment.id
+    assert not room.attributes['membership_unresolved']
+
+
+def test_native_cache_recipe_includes_ocr_and_boundary_implementation(monkeypatch):
+    monkeypatch.delenv('PLANPROOF_SCENE_OCR_CAPSULE', raising=False)
+    original = recipe()
+    assert original['reader'] == 'scene-readers-2' and original['ocr'] == {'enabled': False}
+    monkeypatch.setenv('PLANPROOF_SCENE_OCR_CAPSULE', '/missing/explicit-capsule')
+    assert recipe() != original

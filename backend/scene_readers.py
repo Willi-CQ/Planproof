@@ -9,16 +9,13 @@ import time
 from pathlib import Path
 
 from PIL import Image
-from shapely.geometry import Point, Polygon
+from shapely.geometry import Polygon
 
 from scene_contracts import Coverage, DrawingScene, Fact, fingerprint, object_id
 from scene_native import dimension_lines, tables, visible_lines
+from scene_native_rooms import areas, assign_membership, read_rooms
 
-VERSION = "scene-readers-1"
-ROOM_NUMBER = re.compile(r"^(?:[A-Z]?\d+[.]\d+|(?:room|raum)\s+\d+[A-Z]?)$", re.I)
-ROOM_NAME = re.compile(r"^(?:kitchen|bedroom|bath(?:room)?|office|living room|dining room|hall|wc|sauna|balkon|balcony|terrace|loggia|küche|bad|zimmer|schlafzimmer|wohnzimmer)$", re.I)
-AREA = re.compile(r"(?<!\d)(\d+(?:[.,]\d+)?)\s*(m[²2]|sq\.?\s*ft|SF|ft[²2])\b", re.I)
-OUTDOOR = re.compile(r"balkon|balcon|terrass|terrace|loggia|parveke", re.I)
+VERSION = "scene-readers-2"
 
 
 def recipe(model_specs=(), structural=False):
@@ -33,7 +30,9 @@ def recipe(model_specs=(), structural=False):
             raise ValueError('Model does not match its serving specification hash')
         specs.append({"spec_sha256": fingerprint(body), "weights_sha256": digest(weights)})
     result = {"reader": VERSION, "models": specs, "structural": bool(structural),
-              "implementation_sha256":fingerprint({name:digest(Path(__file__).with_name(name)) for name in ('scene_readers.py','scene_native.py','scene_refinement.py')})}
+              "implementation_sha256":fingerprint({name:digest(Path(__file__).with_name(name)) for name in ('scene_readers.py','scene_native.py','scene_refinement.py','scene_geometry.py','scene_native_rooms.py','scene_ocr.py')})}
+    from scene_ocr import recipe as ocr_recipe
+    result['ocr'] = ocr_recipe()
     if structural:
         from algorithm_jobs import recipe as structural_recipe
         from planproof_feedback.pipeline import PipelineSettings
@@ -94,21 +93,51 @@ def build_scene(page, page_index, config, model_specs=(), detector=None, structu
 
 def native(page, scene):
     spans = []
-    visible=visible_lines(page)
-    for line in visible:
+    try:
+        visible = visible_lines(page)
+    except (RuntimeError, ValueError, TypeError, OverflowError) as exc:
+        visible = ()
+        scene.warnings.append('Native text visibility audit unavailable: ' + type(exc).__name__)
+    from scene_ocr import read as read_ocr
+    ocr = read_ocr(page)
+    if ocr['status'] != 'disabled':
+        scene.coverage.append(Coverage(category='text', status=ocr['status'], reader=ocr.get('reader', 'local-ocr'), reason=ocr['reason']))
+        if ocr['status'] == 'unavailable':
+            scene.warnings.append(ocr['reason'])
+    combined = list(visible)
+    for line in ocr['lines']:
+        # Native text has priority over OCR of the same source word/line. Do
+        # not let an OCR duplicate create an ambiguous second printed quantity.
+        from shapely.geometry import box as geometry_box
+        region = geometry_box(*line['bbox'])
+        duplicate = any(''.join(existing['text'].casefold().split()) == ''.join(line['text'].casefold().split())
+                        and geometry_box(*existing['bbox']).intersection(region).area >= region.area * .5 for existing in visible)
+        if not duplicate:
+            combined.append(line)
+    for line in combined:
+        if not line.get('visible') or not isinstance(line.get('text'), str):
+            continue
+        if len(line.get('bbox', [])) != 4 or not 0 <= line['bbox'][0] < line['bbox'][2] <= 1000 or not 0 <= line['bbox'][1] < line['bbox'][3] <= 1000:
+            continue
+        # OCR provenance is explicit even though the source marks are printed.
+        reader = ocr.get('reader', 'local-ocr') if line.get('ocr') else 'native-pdf'
+        attributes = {'ocr_proposal': True} if line.get('ocr') else {}
+        if line.get('confidence') is not None:
+            attributes['ocr_confidence'] = line['confidence']
         box = [v * (page.width if i % 2 == 0 else page.height) / 1000 for i, v in enumerate(line["bbox"])]
-        fact = Fact(id=object_id("pdf-text", "text", box, line["text"]), category="text", bbox=box,
-                    label=line["text"], method="printed", reader="native-pdf")
+        fact = Fact(id=object_id(reader, "text", box, line["text"]), category="text", bbox=box,
+                    label=line["text"], method="printed", reader=reader, attributes=attributes, evidence_ids=['page'])
         if fact.id not in {s.id for s in spans}:
             scene.objects.append(fact)
             spans.append(fact)
-    if spans:
+    if visible:
         scene.coverage.append(Coverage(category="text", status="partial", reader="native-pdf", reason="Visible PDF text layer only; text embedded in raster images may be absent"))
     try:
         for cell in tables(page,visible):
             quantity={}
-            area=AREA.fullmatch(cell['label'].strip())
-            if area:
+            found = areas(cell['label'])
+            if len(found) == 1:
+                area = found[0]
                 value=float(area[1].replace(',','.'))
                 quantity['m2']=value if area[2].lower().startswith('m') else value/10.76391041671
             scene.objects.append(Fact(id=object_id("pdf-table", "table_cell", cell["bbox"], cell["label"]),
@@ -118,72 +147,7 @@ def native(page, scene):
                                       attributes={"row": cell["row"], "column": cell["column"]}))
     except (RuntimeError, ValueError):
         scene.warnings.append("Native table extraction unavailable")
-    numbered = [s for s in spans if ROOM_NUMBER.fullmatch(s.label.strip())]
-    named = [s for s in spans if ROOM_NAME.fullmatch(s.label.strip())]
-    candidates = []
-    regions=list(page.vector_regions)
-    # Split a filled enclosing polygon at explicit full-width wall strokes when
-    # it contains several labels. No raster flood-fill or inferred wall extension.
-    from shapely.geometry import LineString
-    from shapely.ops import split
-    wall_segments=dimension_lines(page,walls=True)
-    for region in page.vector_regions[:300]:
-        poly=Polygon([[x*page.width/1000,y*page.height/1000] for x,y in region['polygon']])
-        anchors=[s for s in numbered+named if poly.covers(Point((s.bbox[0]+s.bbox[2])/2,(s.bbox[1]+s.bbox[3])/2))]
-        if not poly.is_valid or not 1<len(anchors)<=32:
-            continue
-        cutters=[LineString(line) for line in wall_segments if poly.covers(LineString(line)) and poly.boundary.distance(Point(line[0]))<.01 and poly.boundary.distance(Point(line[1]))<.01]
-        if len(cutters)>32:
-            continue
-        faces=[poly]
-        for cutter in cutters:
-            faces=[piece for face in faces for piece in split(face,cutter).geoms]
-        if len(faces)>1:
-            regions.extend({'polygon':[[x*1000/page.width,y*1000/page.height] for x,y in face.exterior.coords]} for face in faces if not face.interiors)
-    for r in regions:
-        polygon = [[x * page.width / 1000, y * page.height / 1000] for x, y in r["polygon"]]
-        shape = Polygon(polygon)
-        if not shape.is_valid:
-            continue
-        contained = [s for s in numbered if shape.covers(Point((s.bbox[0] + s.bbox[2]) / 2, (s.bbox[1] + s.bbox[3]) / 2))]
-        if not contained:
-            contained = [s for s in named if shape.covers(Point((s.bbox[0] + s.bbox[2]) / 2, (s.bbox[1] + s.bbox[3]) / 2))]
-        if len(contained) == 1:
-            candidates.append((shape.area, r, polygon, shape, contained[0]))
-    used = set()
-    for _, r, polygon, shape, anchor in sorted(candidates, key=lambda x: x[0]):
-        if anchor.id in used:
-            continue
-        used.add(anchor.id)
-        local = [s for s in spans if shape.covers(Point((s.bbox[0] + s.bbox[2]) / 2, (s.bbox[1] + s.bbox[3]) / 2))]
-        # Room names/numbers/printed areas are associated only inside one explicit
-        # closed boundary. Larger containing polygons are never also counted.
-        names = [s.label for s in local if s.id != anchor.id and not AREA.search(s.label)
-                 and not re.search(r"(?:whg|app|wohnung|apartment)\.?\s+[A-Z]\b", s.label, re.I)]
-        label = anchor.label if anchor in named else (min(names, key=len) if names else "")
-        quantities = {}
-        printed = [(s, AREA.search(s.label)) for s in local if AREA.search(s.label)]
-        if len(printed) == 1:
-            value = float(printed[0][1][1].replace(",", "."))
-            quantities["m2"] = value if printed[0][1][2].lower().startswith("m") else value / 10.76391041671
-        box = list(shape.bounds)
-        attributes={}
-        if OUTDOOR.search(label):
-            attributes['outdoor']=True
-        elif ROOM_NAME.fullmatch(label):
-            attributes['outdoor']=False
-        scene.objects.append(Fact(id=object_id("pdf-room", "room", box, anchor.label), category="room",
-                                  bbox=box, polygon=polygon, label=label, number=anchor.label if anchor in numbered else '',
-                                  quantities=quantities, method="printed" if quantities else "vector",
-                                  reader="native-pdf-room", evidence_ids=[s.id for s in local],
-                                  attributes=attributes))
-    if numbered:
-        scene.coverage.append(Coverage(category="room", status="partial",
-                                       reader="native-pdf-room", reason="Numbered rooms with one closed boundary; unnumbered spaces are not included"))
-        # Even matching every numbered anchor does not establish all-room coverage.
-        if len(used) != len(numbered):
-            scene.warnings.append("Some printed room numbers lack an unambiguous closed boundary")
-    relationships(page, scene, spans)
+    read_rooms(page, scene, spans)
     rectangular_dimensions(page,scene,spans)
 
 
@@ -230,50 +194,6 @@ def rectangular_dimensions(page,scene,spans):
             room.method='geometry'
             room.evidence_ids=list(dict.fromkeys([*room.evidence_ids,hs.id,vs.id]))
             room.attributes['quantity_basis']='Product of two unit-bearing printed dimensions on matching rectangular side segments'
-
-
-def relationships(page, scene, spans):
-    rooms = [o for o in scene.objects if o.category == "room"]
-    anchors = [s for s in spans if re.fullmatch(r"(?:whg|app|wohnung|apartment)\.?\s+[A-Z0-9]+", s.label, re.I)]
-    scopes = []
-    for anchor in anchors:
-        choices = []
-        for region in page.vector_regions:
-            shape = Polygon([[x * page.width / 1000, y * page.height / 1000] for x, y in region["polygon"]])
-            if shape.is_valid and shape.covers(Point((anchor.bbox[0] + anchor.bbox[2]) / 2, (anchor.bbox[1] + anchor.bbox[3]) / 2)):
-                contained = [r for r in rooms if shape.covers(Polygon(r.polygon))]
-                if contained:
-                    choices.append((shape.area, shape))
-        if choices:
-            shape = min(choices, key=lambda item: item[0])[1]
-            fact = Fact(id=object_id("pdf-scope", "apartment", list(shape.bounds), anchor.label), category="apartment",
-                        bbox=list(shape.bounds), polygon=[list(p) for p in shape.exterior.coords], label=anchor.label,
-                        method="vector", reader="native-pdf-scope", evidence_ids=[anchor.id])
-            scene.objects.append(fact)
-            scopes.append((fact, shape))
-    for room in rooms:
-        parents = [f.id for f, shape in scopes if shape.covers(Polygon(room.polygon))]
-        if len(parents) == 1:
-            room.parent = parents[0]
-        elif len(parents) > 1:
-            room.attributes["membership_unresolved"] = True
-    assign_membership(scene)
-
-
-def assign_membership(scene):
-    rooms = [o for o in scene.objects if o.category == 'room' and o.polygon]
-    # Symbol membership requires a full box inside exactly one closed room.
-    for obj in scene.objects:
-        if obj.method != "detected":
-            continue
-        from shapely.geometry import box
-        parents = [r.id for r in rooms if Polygon(r.polygon).covers(box(*obj.bbox))]
-        if len(parents) == 1:
-            obj.parent = parents[0]
-            obj.attributes["membership_unresolved"] = False
-            parent=next(r for r in rooms if r.id==parents[0])
-            if 'outdoor' in parent.attributes:
-                obj.attributes['outdoor']=parent.attributes['outdoor']
 
 
 def symbol_clusters(page, scene):
