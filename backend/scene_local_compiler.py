@@ -92,6 +92,8 @@ def raster_request(question):
     This preserves original token framing, first instruction line, schema ordering
     and raster menu vocabulary. No image or evaluator answer enters the prompt.
     """
+    if any(token in question for token in ('<start_of_turn>','<end_of_turn>','<bos>','<eos>')):
+        raise ValueError('Question contains reserved compiler framing tokens')
     schema={'type':'object','properties':{
         'operation':{'type':'string','enum':['count_known','count_other','read']},
         'targets':{'type':'array','items':{'type':'string','enum':list(KINDS)}},
