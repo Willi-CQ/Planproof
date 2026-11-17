@@ -241,7 +241,7 @@ def evaluate(manifest, annotations, predictions, spec, *, sealed=None, evidence=
             visual_missing += 1
         else:
             visual.append(record.get("visual_grounding") is True)
-    checks["source_evidence_execution"] = gate(all(structural) if returned and evidence else None, "Every returned answer needs checks bound to its exact prediction", checked=len(structural), passed=sum(structural))
+    checks["source_evidence_execution"] = gate(all(structural) if returned and evidence else None, "Every returned answer needs checks bound to its exact prediction", checked=len(structural), passed_count=sum(structural))
     checks["visual_grounding"] = gate(ratio(sum(visual), len(returned)) >= spec["visual_grounding"] if returned and not visual_missing else None,
                                       "Independent human visual review of every returned answer required", reviewed=len(visual), missing=visual_missing)
     checks.update(timing_checks(timing, manifest["cases"], spec, prediction_hash))
