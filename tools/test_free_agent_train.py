@@ -879,6 +879,27 @@ def test_actual_cpu_output_probe_matches_prepared_and_unprepared_precision_conte
     assert not result["pretrained_weights_loaded"] and not result["cuda_initialized"]
 
 
+def test_adapter_value_hash_detects_finite_change_and_preserves_earliest_resume_identity():
+    torch = pytest.importorskip("torch")
+    result = train.cpu_adapter_hash_fixture()
+    assert result["status"] == "passed" and result["registration_order_independent"]
+    assert result["initial_sha256"] != result["changed_sha256"]
+    assert result["earliest_resume_hash_retained"] and result["optimizer_steps"] == 0
+    model = torch.nn.Module()
+    model.lora_A = torch.nn.Parameter(torch.tensor([0.5]))
+    first = train.adapter_values_sha256(model)
+    assert train.adapter_values_sha256(model) == first
+    with pytest.raises(ValueError, match="earliest initial adapter"):
+        train.initial_adapter_hash(model, {})
+    renamed = torch.nn.Module()
+    renamed.lora_B = torch.nn.Parameter(model.lora_A.detach().clone())
+    assert train.adapter_values_sha256(renamed) != first
+    with torch.no_grad():
+        model.lora_A[0] = float("nan")
+    with pytest.raises(RuntimeError, match="nonfinite master"):
+        train.adapter_values_sha256(model)
+
+
 @pytest.mark.parametrize("profile", ["default", "retry30"])
 def test_actual_random_peft_sft_constructor_restores_fp32_without_optimizer_steps(monkeypatch, profile):
     pytest.importorskip("torch")

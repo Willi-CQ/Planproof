@@ -743,6 +743,55 @@ def assert_fp32_adapter_masters(model):
     return parameters
 
 
+def adapter_values_sha256(model):
+    """Bind sorted adapter names/shapes and exact FP32 values, excluding the base."""
+    import torch
+    digest = hashlib.sha256()
+    for name, parameter in sorted(assert_fp32_adapter_masters(model).items()):
+        values = parameter.detach().to(device="cpu", dtype=torch.float32).contiguous()
+        if not bool(torch.isfinite(values).all()):
+            raise RuntimeError("Cannot claim adapter-value change with nonfinite master parameters")
+        header = json.dumps({"name": name, "shape": list(values.shape), "dtype": "float32"},
+                            sort_keys=True, separators=(",", ":")).encode()
+        raw = values.view(torch.uint8).numpy().tobytes()
+        digest.update(len(header).to_bytes(8, "big"))
+        digest.update(header)
+        digest.update(len(raw).to_bytes(8, "big"))
+        digest.update(raw)
+    return digest.hexdigest()
+
+
+def initial_adapter_hash(model, prior_report=None):
+    if prior_report is None:
+        return adapter_values_sha256(model)
+    earliest = prior_report.get("initial_adapter_values_sha256")
+    if not isinstance(earliest, str) or not re.fullmatch(r"[0-9a-f]{64}", earliest):
+        raise ValueError("External resume requires the earliest initial adapter-value hash")
+    return earliest
+
+
+def cpu_adapter_hash_fixture():
+    """Named-value change proof on owned tiny tensors; no optimizer or forward."""
+    import torch
+    first, reordered = torch.nn.Module(), torch.nn.Module()
+    first.lora_A = torch.nn.Parameter(torch.tensor([0.123456789, 0.75], dtype=torch.float32))
+    first.lora_B = torch.nn.Parameter(torch.tensor([[0.25]], dtype=torch.float32))
+    reordered.lora_B = torch.nn.Parameter(first.lora_B.detach().clone())
+    reordered.lora_A = torch.nn.Parameter(first.lora_A.detach().clone())
+    initial = adapter_values_sha256(first)
+    if adapter_values_sha256(reordered) != initial:
+        raise RuntimeError("Adapter-value hash depends on registration order")
+    with torch.no_grad():
+        reordered.lora_A[0] += 0.01
+    changed = adapter_values_sha256(reordered)
+    if changed == initial or initial_adapter_hash(reordered, {"initial_adapter_values_sha256": initial}) != initial:
+        raise RuntimeError("Adapter-value hash failed to detect change or retain earliest resume identity")
+    return {"schema": "planproof-cpu-adapter-value-hash-v1", "status": "passed", "initial_sha256": initial,
+            "changed_sha256": changed, "registration_order_independent": True, "finite_value_change_detected": True,
+            "earliest_resume_hash_retained": True, "optimizer_steps": 0, "forward_executed": False,
+            "pretrained_weights_loaded": False, "cuda_initialized": torch.cuda.is_initialized(), "qualified": False}
+
+
 def gradient_inventory(model, *, scale=None, stage="unspecified"):
     """Separate missing, zero and nonfinite gradients without masking the fault."""
     import torch
@@ -1740,6 +1789,9 @@ def run(args):
             raise ValueError("Resume checkpoint must belong to this private output directory")
         args.out.mkdir(parents=True, exist_ok=True)
         owns_output = True
+        prior_training_report = read_json(args.out / "training-receipt.json") if args.resume else None
+        if prior_training_report is not None:
+            report["initial_adapter_values_sha256"] = initial_adapter_hash(None, prior_training_report)
         lock = environment.verify_environment(args.environment_lock)
         rows, admission = admit_data(args.task, args.data_root, args.manifest)
         base = environment.verify_model(args.task, args.model_root)
@@ -1749,7 +1801,7 @@ def run(args):
                             "environment": lock, "cpu_admission_sha256": environment.digest(args.admission_receipt),
                             "driver_sha256": environment.digest(__file__),
                             "environment_helper_sha256": environment.digest(environment.__file__)})
-        resume_id = read_json(args.out / "training-receipt.json").get("attempt_id") if args.resume else None
+        resume_id = prior_training_report.get("attempt_id") if prior_training_report else None
         checkpoint = args.resume
         prior_checkpoint = verify_checkpoint(checkpoint, binding) if checkpoint else None
         attempt = reserve_attempt(args.quota_ledger, args.task, binding, len(devices), resume_id)
@@ -1774,6 +1826,9 @@ def run(args):
         torch.cuda.reset_peak_memory_stats(0)
         set_seed(cfg["seed"])
         model, processor, parameters = load_training_model(cfg, args.model_root, checkpoint)
+        report["initial_adapter_values_sha256"] = initial_adapter_hash(model, prior_training_report)
+        report["initial_adapter_hash_scope"] = "earliest named FP32 trainable adapter values before first optimizer step"
+        report["initial_adapter_hash_carried_from_external_resume"] = prior_training_report is not None
         dataset = project_dataset(args.task, rows, args.data_root, processor)
         expected_step = prior_checkpoint["global_step"] if prior_checkpoint else 0
         callback = safety_callback(cfg, started, elapsed_before, binding, smoke=checkpoint is None, expected_resume_step=expected_step)
@@ -1828,6 +1883,10 @@ def run(args):
                     raise RuntimeError("Full optimizer-state resume and finite-gradient step were not exercised")
                 resumed_optimizer = True
                 stop_reason = callback.stop_reason or "max_steps"
+        report["final_adapter_values_sha256"] = adapter_values_sha256(model)
+        report["adapter_weights_changed"] = report["final_adapter_values_sha256"] != report["initial_adapter_values_sha256"]
+        if not args.smoke_only and not report["adapter_weights_changed"]:
+            raise RuntimeError("Adapter weights are unchanged from their earliest initial values; no trained-adapter export claim")
         export = args.out / ("smoke-adapter" if args.smoke_only else "adapter")
         if export.exists():
             raise ValueError("Adapter export already exists; immutable run required")
@@ -1839,8 +1898,12 @@ def run(args):
                          "base_model_receipt_sha256": report["model_receipt_sha256"], "binding_sha256": binding,
                          "data_admission": admission, "files": files, "qualified": False,
                          "optimizer_steps": checkpoint_info["global_step"], "stop_reason": stop_reason,
+                         "initial_adapter_values_sha256": report["initial_adapter_values_sha256"],
+                         "final_adapter_values_sha256": report["final_adapter_values_sha256"],
+                         "adapter_weights_changed": report["adapter_weights_changed"],
                          "optimizer_state_resume_exercised": resumed_optimizer,
-                         "claim": "Executable synthetic floorplan adaptation; real-plan accuracy unmeasured"})
+                         "claim": "One-step engineering smoke; adapter values may be unchanged during warmup" if args.smoke_only
+                         else "Executable synthetic floorplan adaptation; real-plan accuracy unmeasured"})
         if sum(p.stat().st_size for p in args.out.rglob("*") if p.is_file()) > 5 * 1024**3:
             raise RuntimeError("Training artifacts exceed the five-GiB output cap")
         report.update(status="smoke_complete" if args.smoke_only else "completed" if resumed_optimizer else "partial_time_budget",
