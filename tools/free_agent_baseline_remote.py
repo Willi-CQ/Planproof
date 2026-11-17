@@ -51,6 +51,10 @@ def verified_runtime(preflight,cache,pins):
     proof=json.loads((preflight/'receipt.json').read_text())
     if proof.get('status')!='passed' or proof.get('multimodal_tool_smoke',{}).get('passed') is not True:
         raise RuntimeError('A passed real multimodal/native-tool GPU preflight is required')
+    server=proof.get('server',{})
+    allocation=server.get('gpu_allocation',{})
+    if server.get('backend_diagnostic',{}).get('status')!='passed' or allocation.get('all_gpu_layers') is not True or allocation.get('gpu0_memory_increase_mib',0)<=0:
+        raise RuntimeError('Actual CUDA backend/full-layer/VRAM preflight proof is required')
     binary=preflight/'llama-runtime/llama-server'
     if pins['runtime'].get('prebuilt'):
         prebuilt=mounted('free-agent-prebuilt-runtime/runtime').parent

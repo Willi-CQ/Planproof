@@ -220,11 +220,18 @@ def test_server_help_and_worker_use_only_trusted_runtime_library_directories(tmp
     process=SimpleNamespace(poll=lambda:None)
     monkeypatch.setenv('LD_LIBRARY_PATH','/untrusted/image/cuda13')
     monkeypatch.setenv('LD_PRELOAD','/untrusted/preload.so')
+    env={'LD_LIBRARY_PATH':prebuilt.os.pathsep.join([str(root),str(library.parent)]),'CUDA_VISIBLE_DEVICES':'0'}
+    loader={'trusted_runtime_directories':[str(root),str(library.parent)],'validated_system_driver_directories':[{'directory':'/validated-driver'}]}
+    monkeypatch.setattr(gpu,'backend_diagnostics',lambda *args:(env,{'status':'passed','loader':loader}))
+    snapshots=iter([['Tesla T4, 15360 MiB, 0 MiB, 580.178'],['Tesla T4, 15360 MiB, 4096 MiB, 580.178']])
+    monkeypatch.setattr(gpu,'gpu_snapshot',lambda:next(snapshots))
     def help_probe(*args,**kwargs):
         calls.append(kwargs['env'])
         return SimpleNamespace(returncode=0,stdout='--fit --flash-attn',stderr='')
     def spawn(*args,**kwargs):
         calls.append(kwargs['env'])
+        kwargs['stdout'].write('offloaded 33/33 layers to GPU\n')
+        kwargs['stdout'].flush()
         return process
     monkeypatch.setattr(gpu.subprocess,'run',help_probe)
     monkeypatch.setattr(gpu.subprocess,'Popen',spawn)
@@ -235,3 +242,67 @@ def test_server_help_and_worker_use_only_trusted_runtime_library_directories(tmp
     assert len(calls)==2 and calls[0]==calls[1]
     assert calls[0]['LD_LIBRARY_PATH'].split(prebuilt.os.pathsep)==[str(root),str(library.parent)]
     assert 'LD_PRELOAD' not in calls[0]
+
+
+@pytest.mark.parametrize('log,before,after',[
+    ('CPU model loaded',0,0),('offloaded 0/33 layers to GPU',0,0),
+    ('offloaded 12/33 layers to GPU',0,4000),('offloaded 33/33 layers to GPU',0,0),
+    ('offloaded 33/33 layers to GPU',4000,4000)
+])
+def test_cpu_fallback_and_unallocated_gpu_refuse_before_image_calls(log,before,after):
+    row=lambda used:[f'Tesla T4, 15360 MiB, {used} MiB, 580.178']
+    with pytest.raises(RuntimeError):
+        gpu.gpu_allocation_proof(log,row(before),row(after))
+
+
+def test_complete_cuda_offload_requires_observed_increased_t4_memory():
+    row=lambda used:[f'Tesla T4, 15360 MiB, {used} MiB, 580.178']
+    proof=gpu.gpu_allocation_proof('offloaded 33/33 layers to GPU',row(0),row(4096))
+    assert proof['all_gpu_layers'] and proof['gpu0_memory_increase_mib']==4096
+
+
+def test_environment_keeps_validated_system_driver_after_matched_runtime_libraries(tmp_path,monkeypatch):
+    (tmp_path/'libggml-cuda.so').write_bytes(b'owned fake library')
+    monkeypatch.setenv('LD_LIBRARY_PATH','/untrusted/cuda13:/usr/lib64-nvidia')
+    monkeypatch.setenv('LD_PRELOAD','/untrusted/preload')
+    monkeypatch.setattr(gpu.subprocess,'run',lambda *args,**kwargs:SimpleNamespace(stdout='',returncode=0))
+    monkeypatch.setattr(gpu,'validated_driver_directory',lambda path:{'directory':'/usr/lib64-nvidia','driver':'/usr/lib64-nvidia/libcuda.so.1','driver_sha256':'owned'} if path=='/usr/lib64-nvidia' else None)
+    env,proof=gpu.runtime_environment(tmp_path/'llama-server')
+    assert env['LD_LIBRARY_PATH'].split(prebuilt.os.pathsep)==[str(tmp_path),'/usr/lib64-nvidia']
+    assert env['GGML_BACKEND_PATH']==str(tmp_path/'libggml-cuda.so')
+    assert 'LD_PRELOAD' not in env and proof['validated_system_driver_directories']
+
+
+@pytest.mark.parametrize('device_output,link_output',[
+    ('Available devices:','libcuda.so.1 => not found'),
+    ('CUDA0: Tesla T4','libcuda.so.1 => not found'),
+    ('CPU: x64','libcuda.so.1 => /validated/libcuda.so.1')
+])
+def test_backend_diagnostic_refuses_missing_cuda_or_unresolved_dependencies(tmp_path,monkeypatch,device_output,link_output):
+    loader={'validated_system_driver_directories':[{'directory':'/validated'}]}
+    monkeypatch.setattr(gpu,'runtime_environment',lambda *args:({},loader))
+    def metadata(args,**kwargs):
+        return SimpleNamespace(returncode=0,stdout=link_output if args[0]=='ldd' else device_output,stderr='')
+    monkeypatch.setattr(gpu.subprocess,'run',metadata)
+    with pytest.raises(RuntimeError,match='before model'):
+        gpu.backend_diagnostics(tmp_path/'llama-server',tmp_path)
+    receipt=json.loads((tmp_path/'cuda-backend-diagnostic.json').read_text())
+    assert receipt['status']=='failed' and receipt['model_loaded'] is False
+
+
+def test_native_visual_probe_requires_string_tool_choice_and_exact_unchanged_labels(monkeypatch):
+    font=Path(__file__).resolve().parents[1]/'free_agent_assets/render-font/DejaVuSans.ttf'
+    monkeypatch.setenv('PLANPROOF_FREE_FONT_PATH',str(font))
+    labels=iter(['PP7','PP9'])
+    bodies=[]
+    def response(path,body,**kwargs):
+        bodies.append(body)
+        return {'choices':[{'message':{'tool_calls':[{'function':{'name':'report_visible_label','arguments':json.dumps({'label':next(labels)})}}]}}]}
+    monkeypatch.setattr(gpu,'local_json',response)
+    proof=gpu.image_and_native_tool_smoke('owned')
+    assert proof['passed'] and [row['expected'] for row in proof['cases']]==['PP7','PP9']
+    assert all(body['tool_choice']=='required' and len(body['tools'])==1 for body in bodies)
+    args=gpu.server_arguments(Path('/owned/llama-server'),Path('/owned/models'),'owned')
+    assert args[args.index('--image-min-tokens')+1]=='1024'
+    assert args[args.index('--device')+1]=='CUDA0'
+    assert args[args.index('--mmproj-device')+1]=='CUDA0'

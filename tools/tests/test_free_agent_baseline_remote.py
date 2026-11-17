@@ -26,6 +26,7 @@ def runtime_packet(tmp_path):
         bundle.addfile(member,io.BytesIO(b'source'))
     baseline.dump(cache/'receipt.json',{'runtime_source_sha256':baseline.digest(archive)})
     baseline.dump(preflight/'receipt.json',{'status':'passed','multimodal_tool_smoke':{'passed':True},
+        'server':{'backend_diagnostic':{'status':'passed'},'gpu_allocation':{'all_gpu_layers':True,'gpu0_memory_increase_mib':2048}},
         'runtime_build':{'server_sha256':baseline.digest(binary)}})
     return preflight,cache,{'runtime':{'commit':commit}},binary
 
@@ -55,6 +56,15 @@ def test_failed_preflight_never_requests_a_rebuild_or_accepts_cached_weights(tmp
     receipt['multimodal_tool_smoke']['passed']=False
     baseline.dump(preflight/'receipt.json',receipt)
     with pytest.raises(RuntimeError,match='preflight'):
+        baseline.verified_runtime(preflight,cache,pins)
+
+
+def test_visual_labels_without_actual_cuda_allocation_never_admit_baseline(tmp_path):
+    preflight,cache,pins,_=runtime_packet(tmp_path)
+    receipt=json.loads((preflight/'receipt.json').read_text())
+    receipt['server']['gpu_allocation']['gpu0_memory_increase_mib']=0
+    baseline.dump(preflight/'receipt.json',receipt)
+    with pytest.raises(RuntimeError,match='CUDA'):
         baseline.verified_runtime(preflight,cache,pins)
 
 

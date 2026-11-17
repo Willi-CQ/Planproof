@@ -7,6 +7,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import tarfile
@@ -90,28 +91,126 @@ def runtime_from_cache(cache, out, receipt):
 def server_arguments(binary, model_root, family, *, context=16384):
     return [str(binary), '--model', str(model_root / f'{family}-Q4_K_M.gguf'), '--mmproj', str(model_root / 'mmproj-F16.gguf'),
             '--alias', family, '--host', '127.0.0.1', '--port', '8080', '--ctx-size', str(context),
-            '--n-gpu-layers', '99', '--parallel', '1', '--threads', '4', '--jinja']
+            '--n-gpu-layers', '99', '--parallel', '1', '--threads', '4', '--jinja',
+            '--image-min-tokens','1024','--device','CUDA0','--mmproj-device','CUDA0','-lv','4']
+
+
+def validated_driver_directory(directory):
+    """Only root-owned, non-writable system driver files; never CUDA stub dirs."""
+    path=Path(directory)
+    try:
+        driver=(path/'libcuda.so.1').resolve(strict=True)
+        parent=path.resolve(strict=True)
+        roots=('/usr/lib/','/usr/lib64/','/usr/lib64-nvidia/','/lib/','/lib64/','/usr/local/nvidia/')
+        if not any(str(driver).startswith(root) for root in roots) or 'stubs' in driver.parts:
+            return None
+        if not driver.is_file() or any(item.stat().st_uid!=0 or item.stat().st_mode&0o022 for item in (driver,parent)):
+            return None
+        return {'directory':str(parent),'driver':str(driver),'driver_sha256':digest(driver)}
+    except (OSError,RuntimeError):
+        return None
+
+
+def runtime_environment(binary):
+    runtime=Path(binary).resolve().parent
+    library_dirs=sorted({str(path.parent) for path in runtime.rglob('*') if '.so' in path.name and path.is_file()}-{str(runtime)})
+    candidates=['/usr/lib64-nvidia','/usr/local/nvidia/lib','/usr/local/nvidia/lib64',
+                '/usr/lib/x86_64-linux-gnu','/lib/x86_64-linux-gnu',*os.getenv('LD_LIBRARY_PATH','').split(os.pathsep)[:32]]
+    try:
+        listing=subprocess.run(['ldconfig','-p'],capture_output=True,text=True,timeout=10)
+        for line in listing.stdout[:262144].splitlines():
+            if re.match(r'\s*libcuda\.so\.1\s',line) and '=>' in line:
+                candidates.append(str(Path(line.split('=>',1)[1].strip()).parent))
+    except (OSError,subprocess.TimeoutExpired):
+        pass
+    drivers={}
+    inspected=[]
+    for candidate in dict.fromkeys(candidates):
+        if candidate:
+            checked=validated_driver_directory(candidate)
+            evidence={'directory':candidate,'validated':checked is not None}
+            try:
+                path=Path(candidate)
+                driver=path/'libcuda.so.1'
+                evidence.update(directory_exists=path.is_dir(),driver_exists=driver.is_file())
+                if driver.is_file():
+                    resolved=driver.resolve(strict=True)
+                    evidence.update(resolved_driver=str(resolved),driver_uid=resolved.stat().st_uid,
+                                    driver_mode=oct(resolved.stat().st_mode&0o777))
+            except OSError as exc:
+                evidence['error_type']=type(exc).__name__
+            inspected.append(evidence)
+            if checked:
+                drivers[checked['directory']]=checked
+    env=os.environ.copy()
+    env.update(CUDA_VISIBLE_DEVICES='0',GGML_BACKEND_PATH=str(runtime/'libggml-cuda.so'),
+               LD_LIBRARY_PATH=os.pathsep.join([str(runtime),*library_dirs,*sorted(drivers)]))
+    env.pop('LD_PRELOAD',None)
+    return env,{'trusted_runtime_directories':[str(runtime),*library_dirs],
+                'validated_system_driver_directories':list(drivers.values()),
+                'driver_directory_candidates':inspected,
+                'explicit_backend_file':str(runtime/'libggml-cuda.so')}
+
+
+def backend_diagnostics(binary,out):
+    """Load backend/device metadata without a model; reject CPU fallback early."""
+    env,loader=runtime_environment(binary)
+    proof={'loader':loader,'commands':{},'status':'failed','model_loaded':False}
+    for name,args in [('cuda-backend-ldd',['ldd',str(Path(binary).parent/'libggml-cuda.so')]),
+                      ('cuda-list-devices',[str(binary),'--list-devices'])]:
+        try:
+            result=subprocess.run(args,capture_output=True,text=True,timeout=30,env=env)
+            output=(result.stdout+result.stderr)[:65536]
+            (Path(out)/(name+'.log')).write_text(output)
+            proof['commands'][name]={'returncode':result.returncode,'output':output}
+        except Exception as exc:
+            proof['commands'][name]={'error_type':type(exc).__name__}
+    devices=proof['commands'].get('cuda-list-devices',{})
+    linkage=proof['commands'].get('cuda-backend-ldd',{})
+    proof['cuda_t4_detected']=devices.get('returncode')==0 and bool(re.search(r'\bCUDA\d+\s*:\s*[^\n]*\bT4\b',devices.get('output','')))
+    proof['backend_dependencies_resolved']=linkage.get('returncode')==0 and 'not found' not in linkage.get('output','')
+    if proof['cuda_t4_detected'] and proof['backend_dependencies_resolved'] and loader['validated_system_driver_directories']:
+        proof['status']='passed'
+    dump(Path(out)/'cuda-backend-diagnostic.json',proof)
+    if proof['status']!='passed':
+        raise RuntimeError('CUDA backend/driver/T4 admission failed before model loading')
+    return env,proof
+
+
+def gpu_allocation_proof(log_text,before,after):
+    matches=re.findall(r'offloaded\s+(\d+)\s*/\s*(\d+)\s+layers\s+to\s+GPU',log_text,re.I)
+    if not matches:
+        raise RuntimeError('GPU layer offload was not confirmed; refusing image inference')
+    loaded,total=map(int,matches[-1])
+    def used(rows):
+        if not rows or not re.search(r'\bT4\b',rows[0]):
+            raise RuntimeError('T4 allocation metadata missing')
+        fields=rows[0].split(',')
+        if len(fields)!=4 or not re.fullmatch(r'\s*\d+\s+MiB\s*',fields[2]):
+            raise RuntimeError('GPU memory metadata is not recognized')
+        return int(fields[2].split()[0])
+    initial,current=used(before),used(after)
+    if total<=0 or loaded!=total or current<=initial:
+        raise RuntimeError('Actual full GPU offload and increased VRAM are required before image inference')
+    return {'all_gpu_layers':True,'offloaded_layers':loaded,'total_layers':total,
+            'gpu0_memory_before_mib':initial,'gpu0_memory_after_mib':current,'gpu0_memory_increase_mib':current-initial}
 
 
 def start_server(binary, model_root, family, out, *, context=16384):
     args = server_arguments(binary, model_root, family, context=context)
-    env = os.environ.copy()
-    env['CUDA_VISIBLE_DEVICES'] = '0'
-    # These directories contain only copied, manifest-verified runtime files.
-    # Prefer matchedCUDA12.8 libraries to unrelated imageCUDA13 defaults.
-    runtime=Path(binary).resolve().parent
-    library_dirs=sorted({str(path.parent) for path in runtime.rglob('*') if '.so' in path.name and path.is_file()})
-    env['LD_LIBRARY_PATH']=os.pathsep.join([str(runtime),*library_dirs])
-    env.pop('LD_PRELOAD',None)
+    env,backend=backend_diagnostics(binary,out)
     help_result = subprocess.run([str(binary), '--help'], capture_output=True, text=True, timeout=20,env=env)
     if help_result.returncode:
         raise RuntimeError('Verified runtime dependency/help admission failed')
     help_text = help_result.stdout + help_result.stderr
     if '--fit' in help_text:
         args += ['--fit', 'off']
+    else:
+        raise RuntimeError('Explicit CPU-fit disabling is unavailable')
     if '--flash-attn' in help_text:
         args += ['--flash-attn', 'off']
     log = (out / f'{family}-server.log').open('w')
+    before=gpu_snapshot()
     process = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, env=env)
     started = time.monotonic()
     try:
@@ -119,11 +218,16 @@ def start_server(binary, model_root, family, out, *, context=16384):
             if process.poll() is not None:
                 raise RuntimeError(f'{family} server exited during loading')
             try:
-                if local_json('/health', timeout=2).get('status') == 'ok':
-                    return process, log, {'load_seconds': time.monotonic() - started, 'arguments': args,
-                                         'trusted_library_directories':[str(runtime),*library_dirs]}
+                ready=local_json('/health', timeout=2).get('status') == 'ok'
             except Exception:
-                pass
+                ready=False
+            if ready:
+                after=gpu_snapshot()
+                allocation=gpu_allocation_proof((out/f'{family}-server.log').read_text(errors='replace'),before,after)
+                return process, log, {'load_seconds': time.monotonic() - started, 'arguments': args,
+                                     'backend_diagnostic':backend,'gpu_allocation':allocation,'hardware_after_load':after,
+                                     'trusted_library_directories':backend['loader']['trusted_runtime_directories'],
+                                     'validated_system_driver_directories':backend['loader']['validated_system_driver_directories']}
             time.sleep(1)
         raise RuntimeError('Model server did not become ready inside load budget')
     except BaseException:
@@ -163,7 +267,7 @@ def image_and_native_tool_smoke(family):
         body = {'model': family, 'messages': [{'role': 'user', 'content': [
             {'type': 'text', 'text': 'Read the label visible in the image. Call report_visible_label with exactly that label.'},
             {'type': 'image_url', 'image_url': {'url': url}}]}], 'tools': [tool],
-            'tool_choice': {'type': 'function', 'function': {'name': 'report_visible_label'}},
+            'tool_choice': 'required',
             'max_tokens': 256, 'temperature': 0, 'chat_template_kwargs': {'enable_thinking': False}}
         started = time.monotonic()
         response = local_json('/v1/chat/completions', body, timeout=70)
