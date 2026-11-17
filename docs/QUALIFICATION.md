@@ -98,6 +98,27 @@ budget and observed count; they do not become empty-room or zero-count facts.
 Quoted source labels preserve apostrophes and balanced bookends across supported
 literal counts, scopes and printed-quantity questions.
 
+Area programs explicitly retain their requested basis (generic, printed, net,
+gross or derived, including supported combinations) and single-source versus
+aggregate semantics. An unknown basis is not silently substituted. Aggregates
+require complete search and per-object quantities; apartment requests read an
+explicit apartment quantity rather than summing whichever rooms were found.
+
+The bounded PDF scale reader accepts one visible labelled ratio and one explicit
+A0–A5 paper declaration, including a labelled ratio followed by `(A3)`. MediaBox
+dimensions must match within1mm and UserUnit must be1. Multiple scales/papers,
+NTS disclaimers, hidden/OCR-only declarations, viewports and unsupported clipped,
+curved or holed boundaries remain unavailable. There is no default1:100 scale.
+Source-declared geometry does not establish net/gross semantics or independent
+physical calibration. Printed quantities retain priority over derived quantities.
+
+Geometry replay independently checks the polygon, immutable page transform,
+scale/paper text anchors and PDF-point conversion against the recorded m2.
+It only replays quantities consumed by the query. The proof UI shows the measured
+boundary, source scale and optional factors while retaining the original answer.
+Explicit user corrections remain attributed to the user, not automatically
+reclassified as verified geometry.
+
 `tools/qualification_packet_job.py` regenerates both independent review roles,
 checks actual packets read-only in a remote browser, and exports a portable ZIP
 with instructions, manifests and verification receipts. Synthetic export tests
