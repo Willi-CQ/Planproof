@@ -5,7 +5,7 @@ const source = { source_sha256: "a".repeat(64), raster_sha256: "b".repeat(64), w
 const plan = { queries: { q: { operation: "count", selection: { category: "door" } } }, unit: "count" };
 const computation = { value: 2, unit: "count", object_ids: ["door1", "door2"], steps: [{ query: "q", operation: "count", value: 2, unit: "count", object_ids: ["door1", "door2"] }], method: "detected", scene_key: "fixture-scene", scene_revision: 1, plan };
 
-test("source-bound calculation preview and explicit correction preserve automatic answer", async ({ page }) => {
+test("source-bound calculation preview and explicit correction preserve automatic answer", async ({ page }, testInfo) => {
   const requests: string[] = [];
   await page.route("https://**/*", route => { requests.push(route.request().url()); return route.abort(); });
   await page.route("**/api/**", route => route.fulfill({ status: 404, json: { detail: "Unspecified fixture" } }));
@@ -47,6 +47,7 @@ test("source-bound calculation preview and explicit correction preserve automati
   await proof.getByLabel("Exclude from preview").first().check();
   await proof.getByRole("button", { name: "Preview without selected objects" }).click();
   await expect(proof.getByText(/Original: 2. Preview: 1 count/)).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("scene-proof-desktop.png") });
   await expect(proof.getByRole("button", { name: "Record correction" })).toBeDisabled();
   await proof.getByLabel("Reason for correction").fill("Duplicate object reviewed against source");
   await proof.getByRole("button", { name: "Record correction" }).click();
@@ -54,5 +55,6 @@ test("source-bound calculation preview and explicit correction preserve automati
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(proof).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+  await page.screenshot({ path: testInfo.outputPath("scene-proof-mobile.png") });
   expect(requests).toEqual([]);
 });

@@ -19,7 +19,10 @@ def preview(case, root):
         import pymupdf
         with pymupdf.open(path) as document:
             page = document[case["page_index"]]
-            pixels = page.get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5), alpha=False)
+            # Reviewer previews must not allocate an A0 sheet at unbounded pixel
+            # count. Original source bytes remain available in the source packet.
+            scale=min(1.5,(4_000_000/max(1,page.rect.width*page.rect.height))**0.5)
+            pixels = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
             return "data:image/png;base64," + base64.b64encode(pixels.tobytes("png")).decode()
     from PIL import Image, ImageOps
     with Image.open(path) as picture:

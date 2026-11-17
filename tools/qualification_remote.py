@@ -99,6 +99,8 @@ def checks(source, out, receipt):
     with tempfile.TemporaryDirectory(prefix='qualification-ui-') as temporary:
         frontend = Path(temporary)/'frontend'
         shutil.copytree(source/'frontend', frontend, ignore=shutil.ignore_patterns('node_modules', 'dist', 'test-results'))
+        (Path(temporary)/'tools').mkdir()
+        shutil.copyfile(source/'tools/build_visual_replay.mjs', Path(temporary)/'tools/build_visual_replay.mjs')
         stages['frontend_dependencies'] = command(['npm', 'ci', '--no-audit', '--no-fund'], frontend, out/'frontend-dependencies.log')
         stages['typescript'] = command(['npm', 'run', 'lint'], frontend, out/'typescript.log')
         stages['build'] = command(['npm', 'run', 'build'], frontend, out/'build.log')
@@ -190,12 +192,21 @@ def data_packet(source, out, receipt):
         receipt['available_question_rows'] = {key:len(rows) for key, rows in pools.items()}
         receipt['language_inventory'] = dict(Counter(row['language'] for rows in pools.values() for row in rows))
         receipt['source_notices'] = notices
+        print(json.dumps({'phase':'public_source_inventory','families':receipt['available_question_rows'],
+                          'languages':receipt['language_inventory']}),flush=True)
         # Source-only authoring of coordinate-explicit transcription tasks. No
         # extracted string becomes a key; the human annotator must read the source.
+        text_pdf_files=text_pdf_bytes=0
         for path in sorted(members):
-            if not path.endswith('.pdf') or group(path) in groups or len(pools['text']) >= 100:
+            if not path.endswith('.pdf') or group(path) in groups or len(pools['text']) >= 48:
+                continue
+            if text_pdf_files>=48 or text_pdf_bytes>=128*1024*1024:
+                break
+            if members[path].file_size>10*1024*1024 or text_pdf_bytes+members[path].file_size>128*1024*1024:
                 continue
             payload = archive.read(members[path])
+            text_pdf_files+=1
+            text_pdf_bytes+=len(payload)
             if hashlib.sha256(payload).hexdigest() in hashes:
                 continue
             try:
@@ -218,6 +229,9 @@ def data_packet(source, out, receipt):
                         break
             except (ValueError, RuntimeError):
                 continue
+        receipt['transcription_source_budget']={'pdf_files':text_pdf_files,'bytes':text_pdf_bytes,
+                                                'maximum_pdf_files':48,'maximum_bytes':128*1024*1024}
+        print(json.dumps({'phase':'transcription_sources_prepared',**receipt['transcription_source_budget']}),flush=True)
         # Reserve potential final groups first; building groups cannot leak into
         # development just because its larger quota was filled first.
         allocations = [('final', {'count':80, 'measurement':40, 'scope':24, 'text':16}),
@@ -279,6 +293,7 @@ def data_packet(source, out, receipt):
                               'languages':dict(Counter(c['language'] for c in cases)),
                               'quota_deficits':{key:max(0,target-sum(c['family']==key for c in cases)) for key,target in quotas.items()},
                               'reviewed_labels':0, 'sealed':False, 'training_exclusion_confirmed':False}
+            print(json.dumps({'phase':'source_draft_prepared','split':split,**receipt[split]}),flush=True)
     dump(out/'packet-instructions.json', {'status':'pending_human_review', 'final_inference_performed':False,
          'instructions':'Use qualification build-review with each draft. Labels, missing facts, unanswerable/zero cases, language quotas, rights and source freshness require adjudication before seal. Never call these drafts qualification.',
          'source_limit':'Preview corpus only; no organizer final partition or blind10GB download. Missing strata remain deficits.'})
