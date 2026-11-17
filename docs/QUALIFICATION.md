@@ -80,6 +80,24 @@ never added to the code dataset or candidate mounts. A private key upload is a
 separate payload from source-code approval. Publisher keys are unreviewed
 development evidence; this comparison cannot qualify the candidate.
 
+The mixed numeric selector may fill its PDF bucket with counts; inspect the
+recorded family/type distribution before making measurement claims. The separate
+`tools/qualification_native_development.py` protocol freezes exactly20 new PDF
+area requests, excludes every previously admitted40-case source/group, and runs
+baseline/candidate with empty detector specs and no compiler/OCR capsule. It is
+an explicitly native-only development ablation, not a full-profile score. Both
+streams close before isolated reference grading; every admission enters the
+consumed-source ledger even when it fails or abstains.
+
+Compiler diagnostics distinguish unavailable runtime, invalid completion/call,
+unsupported routing, semantic rejection and deadline exhaustion. They retain
+bounded enum-only call metadata and a hash/length for free-text items, never the
+prompt or a generated answer. Execution distinguishes missing search coverage
+from other missing evidence. Native geometry refusals record their fixed resource
+budget and observed count; they do not become empty-room or zero-count facts.
+Quoted source labels preserve apostrophes and balanced bookends across supported
+literal counts, scopes and printed-quantity questions.
+
 `tools/qualification_packet_job.py` regenerates both independent review roles,
 checks actual packets read-only in a remote browser, and exports a portable ZIP
 with instructions, manifests and verification receipts. Synthetic export tests

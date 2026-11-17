@@ -132,7 +132,9 @@ def select_cases(manifest,root,maximum=40):
         selected.extend(chosen)
     limits={'raster_count_available':len(raster),'native_numeric_available':len(native),
             'raster_count_selected':sum(Path(c['source_path']).suffix.lower()!='.pdf' for c in selected),
-            'native_numeric_selected':sum(Path(c['source_path']).suffix.lower()=='.pdf' for c in selected)}
+            'native_numeric_selected':sum(Path(c['source_path']).suffix.lower()=='.pdf' for c in selected),
+            'selected_families':dict(Counter(c['family'] for c in selected)),
+            'selected_question_types':dict(Counter(c.get('question_type',c.get('type','undeclared')) for c in selected))}
     limits['reason']='Selected before inference using source/family/question hashes; fewer cases reflect source allocation availability, not outputs'
     return selected,limits
 
