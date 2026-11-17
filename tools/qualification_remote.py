@@ -147,7 +147,7 @@ def family(row):
     return 'text' if row.get('type') in ('text', 'string') else None
 
 
-def data_packet(out, receipt):
+def data_packet(source, out, receipt):
     # Only public metadata/source fetches. No candidate answers or final keys.
     helpers = mounted('remote-harness/peer_remote_reproduce.py')
     if not helpers:
@@ -257,7 +257,7 @@ def data_packet(out, receipt):
                                   'real_world':True, 'question':row['question'], 'unit':row.get('unit'),
                                   'freshness':{'known_training_excluded':False, 'prior_use_excluded':True,
                                                'evidence':'Known metadata filtered; publisher/pretraining overlap requires independent source audit'},
-                                  'rights':{'license':'source_notice_pending_review', 'allowed_use':'research_only_pending_review',
+                                  'rights':{'license':'source_notice_pending_review', 'allowed_use':[],
                                             'source_url':helper.PREVIEW, 'reviewed':False}})
                     group_counts[identity] += 1
             selected_groups.update(c['group_id'] for c in cases)
@@ -272,6 +272,18 @@ def data_packet(out, receipt):
     dump(out/'packet-instructions.json', {'status':'pending_human_review', 'final_inference_performed':False,
          'instructions':'Use qualification build-review with each draft. Labels, missing facts, unanswerable/zero cases, language quotas, rights and source freshness require adjudication before seal. Never call these drafts qualification.',
          'source_limit':'Preview corpus only; no organizer final partition or blind10GB download. Missing strata remain deficits.'})
+    sys.path.insert(0, str(source/'tools'))
+    from qualification.review import build_review
+    for split in ('development', 'validation', 'final'):
+        manifest = json.loads((out/(split+'-draft.json')).read_text())
+        if not manifest['cases']:
+            continue
+        for role in ('annotation', 'review'):
+            receipt[split][role+'_packet'] = build_review(manifest, out, out/f'{split}-{role}.html', role=role)
+    with zipfile.ZipFile(out/'review-packets.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(out.rglob('*')):
+            if path.is_file() and path.suffix != '.zip':
+                archive.write(path, path.relative_to(out))
 
 
 def main():
@@ -289,7 +301,7 @@ def main():
         if args.mode == 'checks':
             checks(source_tree(), out, receipt)
         else:
-            data_packet(out, receipt)
+            data_packet(source_tree(), out, receipt)
         receipt['status'] = 'completed'
     except Exception as exc:
         receipt.update(status='failed', error_type=type(exc).__name__, error=str(exc)[:300])

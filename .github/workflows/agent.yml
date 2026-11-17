@@ -1,9 +1,9 @@
 name: Question agent contracts
 on:
   push:
-    paths: ['backend/**', 'feedback/**', 'tools/*agent*.py', 'tools/*mvp*.py', 'tools/*case_review*', 'tools/*scene*.py', 'tools/*peer*.py', 'tools/scene_*.sh', '.github/workflows/agent.yml']
+    paths: ['backend/**', 'feedback/**', 'tools/*agent*.py', 'tools/*mvp*.py', 'tools/*case_review*', 'tools/*scene*.py', 'tools/*peer*.py', 'tools/*qualification*.py', 'tools/qualification/**', 'data/qualification-spec.json', 'tools/scene_*.sh', '.github/workflows/agent.yml']
   pull_request:
-    paths: ['backend/**', 'feedback/**', 'tools/*agent*.py', 'tools/*mvp*.py', 'tools/*case_review*', 'tools/*scene*.py', 'tools/*peer*.py', 'tools/scene_*.sh', '.github/workflows/agent.yml']
+    paths: ['backend/**', 'feedback/**', 'tools/*agent*.py', 'tools/*mvp*.py', 'tools/*case_review*', 'tools/*scene*.py', 'tools/*peer*.py', 'tools/*qualification*.py', 'tools/qualification/**', 'data/qualification-spec.json', 'tools/scene_*.sh', '.github/workflows/agent.yml']
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -21,6 +21,8 @@ jobs:
       - run: python -m ruff check backend/agent_profile.py backend/test_agent_profile.py
       - run: python -m ruff check backend/scene_*.py backend/test_scene*.py tools/*scene*.py
       - run: python -m ruff check tools/peer_remote_*.py
+      - run: python -m pytest tools/test_qualification*.py -q
+      - run: python -m ruff check tools/qualification tools/*qualification*.py tools/prepare_scene_compiler.py
       - run: python -m ruff check backend/task_scope.py backend/test_task_scope.py backend/count_evidence.py backend/test_count_scope.py backend/test_count_handoff.py backend/test_specialist_authentication.py tools/audit_production_cohort.py tools/test_production_cohort.py
       - run: python -m ruff check backend/test_measurement_runs.py
       - run: python -m ruff check backend/task_report.py backend/test_task_report.py
