@@ -1,0 +1,222 @@
+"""Private remote preparation for the HF training environment and pinned bases.
+
+No imports install or load models. CLI actions require a private Kaggle worker;
+the resolver runs on CPU and produces a real hash-locked pip resolution report.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.metadata
+import json
+import os
+from pathlib import Path, PurePosixPath
+import platform
+import re
+import subprocess
+import sys
+from urllib.parse import urlparse
+
+
+PINS = {
+    "torch": "2.8.0+cu126", "torchvision": "0.23.0+cu126",
+    "transformers": "5.18.0", "trl": "1.15.0", "peft": "0.21.3",
+    "accelerate": "1.16.0", "bitsandbytes": "0.50.2", "datasets": "4.8.0",
+    "safetensors": "0.8.0", "huggingface-hub": "1.31.0", "Pillow": "12.0.0",
+}
+MODELS = {
+    "router": {"model_id": "Qwen/Qwen3-1.7B", "revision": "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
+               "model_type": "qwen3", "max_weight_bytes": 5_000_000_000},
+    "vision": {"model_id": "Qwen/Qwen3.5-4B", "revision": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
+               "model_type": "qwen3_5", "max_weight_bytes": 10_000_000_000},
+}
+CU_INDEX = "https://download.pytorch.org/whl/cu126"
+
+
+def remote_guard():
+    if platform.system() != "Linux" or not all(Path(p).is_dir() for p in ("/kaggle/input", "/kaggle/working")):
+        raise RuntimeError("Private Kaggle worker required; no laptop execution")
+    if os.environ.get("PLANPROOF_FREE_TRAINING_PRIVATE") != "1":
+        raise RuntimeError("Private zero-spend worker attestation required")
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def dump(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(value, indent=2, sort_keys=True, allow_nan=False), encoding="utf-8")
+    temporary.replace(path)
+
+
+def safe_file(root, relative):
+    name = PurePosixPath(str(relative))
+    if name.is_absolute() or not name.parts or any(p in ("..", ".") for p in name.parts) or "\\" in str(relative) or ":" in str(relative):
+        raise ValueError("Only safe relative file paths are allowed")
+    root = Path(root).resolve()
+    path = (root / str(name)).resolve()
+    if root not in path.parents or not path.is_file():
+        raise ValueError("Source file missing or escaping its private root")
+    return path
+
+
+def canonical_name(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def resolved_packages(report):
+    packages = {}
+    for row in report.get("install", []):
+        info = row["download_info"]
+        parsed = urlparse(info["url"])
+        if parsed.scheme != "https" or parsed.hostname not in ("files.pythonhosted.org", "download.pytorch.org") or parsed.username or parsed.password:
+            raise ValueError("Resolver selected an unapproved wheel origin")
+        if not parsed.path.endswith(".whl"):
+            raise ValueError("Only resolved wheels are allowed; no source build")
+        sha = info.get("archive_info", {}).get("hashes", {}).get("sha256", "")
+        if not re.fullmatch(r"[a-f0-9]{64}", sha):
+            raise ValueError("Wheel resolution has no SHA256")
+        name = canonical_name(row["metadata"]["name"])
+        if name in packages:
+            raise ValueError("Duplicate resolved package")
+        packages[name] = {"version": row["metadata"]["version"], "sha256": sha, "url": info["url"]}
+    for name, version in PINS.items():
+        if packages.get(canonical_name(name), {}).get("version") != version:
+            raise ValueError(f"Resolved package does not match required pin: {name}")
+    return packages
+
+
+def resolve(out):
+    remote_guard()
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=False)
+    requirements = out / "requirements.in"
+    requirements.write_text("\n".join(f"{name}=={version}" for name, version in PINS.items()) + "\n", encoding="utf-8")
+    report = out / "pip-resolution.json"
+    with (out / "resolver.log").open("w", encoding="utf-8") as log:
+        result = subprocess.run([sys.executable, "-m", "pip", "install", "--dry-run", "--ignore-installed",
+                                 "--only-binary=:all:", "--report", str(report), "--extra-index-url", CU_INDEX,
+                                 "-r", str(requirements)], stdout=log, stderr=subprocess.STDOUT, timeout=1800, check=False)
+    if result.returncode:
+        raise RuntimeError("Remote CPU dependency resolution failed; inspect resolver.log")
+    packages = resolved_packages(json.loads(report.read_text(encoding="utf-8")))
+    lock = out / "requirements.lock"
+    lock.write_text("\n".join(f"{name}=={row['version']} --hash=sha256:{row['sha256']}" for name, row in sorted(packages.items())) + "\n", encoding="utf-8")
+    receipt = {"schema": "planproof-training-environment-v1", "status": "resolved_not_runtime_verified",
+               "python": platform.python_version(), "platform": platform.platform(), "packages": packages,
+               "requirements_sha256": digest(lock), "report_sha256": digest(report), "paid_spend_eur": 0,
+               "gpu_seconds": 0, "models_loaded": False, "pytorch_channel": CU_INDEX}
+    dump(out / "environment-lock.json", receipt)
+    return receipt
+
+
+def verify_environment(receipt_path):
+    receipt = json.loads(Path(receipt_path).read_text(encoding="utf-8"))
+    if receipt.get("schema") != "planproof-training-environment-v1":
+        raise ValueError("Expected resolved training environment receipt")
+    packages = receipt.get("packages", {})
+    for name, version in PINS.items():
+        key = canonical_name(name)
+        if packages.get(key, {}).get("version") != version:
+            raise ValueError(f"Training environment pin mismatch: {name}")
+    for name, row in packages.items():
+        if importlib.metadata.version(name) != row["version"]:
+            raise ValueError(f"Installed wheel differs from resolved lock: {name}")
+    return receipt
+
+
+def stage_model(task, out):
+    """Root-invoked CPU packaging, with upstream LFS/blob identities verified."""
+    remote_guard()
+    from huggingface_hub import HfApi, snapshot_download
+
+    pin = MODELS[task]
+    out = Path(out)
+    if out.exists():
+        raise ValueError("Use a fresh immutable model staging directory")
+    info = HfApi().model_info(pin["model_id"], revision=pin["revision"], files_metadata=True)
+    if info.sha != pin["revision"] or str(info.card_data.license).lower() != "apache-2.0":
+        raise ValueError("Publisher model revision/license changed")
+    allowed = {"LICENSE", "NOTICE", "README.md", "config.json", "generation_config.json", "tokenizer.json",
+               "tokenizer_config.json", "special_tokens_map.json", "merges.txt", "vocab.json", "chat_template.jinja",
+               "preprocessor_config.json", "video_preprocessor_config.json", "processor_config.json", "model.safetensors.index.json"}
+    siblings = [s for s in info.siblings if s.rfilename in allowed or s.rfilename.endswith(".safetensors")]
+    weights = [s for s in siblings if s.rfilename.endswith(".safetensors")]
+    if not weights or sum(s.size or 0 for s in weights) > pin["max_weight_bytes"] or any(not s.size for s in weights):
+        raise ValueError("Pinned weight metadata exceeds the package size limit")
+    snapshot_download(pin["model_id"], revision=pin["revision"], local_dir=str(out), allow_patterns=[s.rfilename for s in siblings])
+    files = {}
+    for sibling in siblings:
+        path = safe_file(out, sibling.rfilename)
+        sha = digest(path)
+        lfs = sibling.lfs
+        if lfs:
+            upstream = lfs.sha256 if hasattr(lfs, "sha256") else lfs["sha256"]
+            if sha != upstream:
+                raise ValueError("Downloaded model LFS SHA256 differs from publisher metadata")
+        else:
+            content = path.read_bytes()
+            blob = hashlib.sha1(f"blob {len(content)}\0".encode() + content, usedforsecurity=False).hexdigest()
+            if blob != sibling.blob_id:
+                raise ValueError("Downloaded model Git blob differs from publisher metadata")
+        files[sibling.rfilename] = sha
+    receipt = {"schema": "planproof-hf-model-v1", "task": task, **pin, "license": "Apache-2.0", "files": files,
+               "upstream_file_identities_verified": True, "training_started": False}
+    dump(out / "model-receipt.json", receipt)
+    return receipt
+
+
+def verify_model(task, root):
+    receipt = json.loads((Path(root) / "model-receipt.json").read_text(encoding="utf-8"))
+    pin = MODELS[task]
+    if receipt.get("schema") != "planproof-hf-model-v1" or any(receipt.get(k) != pin[k] for k in ("model_id", "revision")):
+        raise ValueError("Pinned model identity mismatch")
+    if receipt.get("upstream_file_identities_verified") is not True or receipt.get("license") != "Apache-2.0":
+        raise ValueError("Model publisher identities/license were not verified")
+    files = receipt.get("files", {})
+    if not {"config.json", "LICENSE", "model.safetensors.index.json"} <= files.keys():
+        raise ValueError("Model package is incomplete")
+    for name, sha in files.items():
+        if name.endswith((".bin", ".py", ".pt", ".pkl")) or digest(safe_file(root, name)) != sha:
+            raise ValueError("Model package file hash/type mismatch")
+    config = json.loads(safe_file(root, "config.json").read_text(encoding="utf-8"))
+    if config.get("model_type") != pin["model_type"] or config.get("auto_map"):
+        raise ValueError("Unexpected model architecture or remote model code")
+    index = json.loads(safe_file(root, "model.safetensors.index.json").read_text(encoding="utf-8"))
+    shards = set(index.get("weight_map", {}).values())
+    if not shards or not shards <= files.keys() or any(not name.endswith(".safetensors") for name in shards):
+        raise ValueError("Missing safetensors weight shard")
+    return receipt
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    resolver = sub.add_parser("resolve")
+    resolver.add_argument("--out", type=Path, required=True)
+    stage = sub.add_parser("stage-model")
+    stage.add_argument("--task", choices=MODELS, required=True)
+    stage.add_argument("--out", type=Path, required=True)
+    verify = sub.add_parser("verify")
+    verify.add_argument("--environment-lock", type=Path, required=True)
+    args = parser.parse_args(argv)
+    remote_guard()
+    if args.command == "resolve":
+        result = resolve(args.out)
+    elif args.command == "stage-model":
+        result = stage_model(args.task, args.out)
+    else:
+        result = verify_environment(args.environment_lock)
+        subprocess.run([sys.executable, "-m", "pip", "check"], check=True, timeout=300)
+    print(json.dumps({"status": result.get("status", "verified"), "models_loaded": False}))
+
+
+if __name__ == "__main__":
+    main()
