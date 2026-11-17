@@ -1,0 +1,33 @@
+{
+  "schema": "planproof-qualification-spec-v1",
+  "name": "free-selected-page-v1",
+  "scope": "Selected original PDF page or image; declared input tracks scored separately",
+  "final_cases": 160,
+  "family_quotas": {"count": 80, "measurement": 40, "scope": 24, "text": 16},
+  "unanswerable_quotas": {"count": 8, "measurement": 4, "scope": 2, "text": 2},
+  "language_quotas": {"en": 96, "de": 24, "fi": 24, "fr": 16},
+  "minimum_groups": 60,
+  "minimum_drawings": 80,
+  "maximum_cases_per_group": 3,
+  "minimum_real_world_cases": 80,
+  "minimum_answerable_zeros": 16,
+  "overall_correctness": 0.85,
+  "answerable_correctness": 0.85,
+  "answerable_coverage": 0.90,
+  "numeric_precision": 0.95,
+  "maximum_wrong_numeric_request_rate": 0.05,
+  "family_correctness": 0.75,
+  "visual_grounding": 0.95,
+  "warm_p95_seconds": 5,
+  "cold_p95_seconds": {"vector_pdf": 15, "raster_plan": 30, "large_sheet": 120},
+  "minimum_warm_samples": 20,
+  "minimum_cold_samples_per_present_style": 5,
+  "maximum_new_paid_eur": 0,
+  "v6_comparative": {
+    "minimum_gain_pp": 8,
+    "maximum_extra_confident_wrong_numeric": 0,
+    "maximum_family_loss_cases": 1,
+    "maximum_workload_cost_ratio": 0.5,
+    "workload_lengths": [5, 20]
+  }
+}
