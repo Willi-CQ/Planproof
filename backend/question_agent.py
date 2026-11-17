@@ -188,6 +188,10 @@ class Citation(BaseModel):
     bbox: list[float] = Field(min_length=4, max_length=4)
 
 
+class TextAnswerRequired(ValueError):
+    """Original transcription strings preserve significant zeros and punctuation."""
+
+
 class FinalAnswer(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     status: Literal["answered", "abstain"]
@@ -1362,6 +1366,15 @@ class DrawingAgent:
     def finish(self, result):
         # A rejected/abstained draft cannot leave silent exclusions in later attempts.
         self.count_exclusions = {}
+        if result.get('status')=='answered' and (
+            str(result.get('unit') or '').strip().lower()=='text'
+            or str(self.request.unit or '').strip().lower()=='text'
+        ) and not isinstance(result.get('answer'),str):
+            raise TextAnswerRequired(
+                'Text answers require the original source transcription as a JSON string. '
+                'Preserve leading zeros and punctuation; do not convert numbers to guessed text. '
+                'Submit a source-supported string or abstain.'
+            )
         raw_presentation = {
             key: result.get(key) for key in ("briefing", "citation_details")
         }
@@ -1901,7 +1914,7 @@ class DrawingAgent:
                             parts=[
                                 types.Part.from_text(
                                     text=str(exc)
-                                    if isinstance(exc, DelegationRequired)
+                                    if isinstance(exc, (DelegationRequired,TextAnswerRequired))
                                     else "Invalid answer format or citation. Use submit_answer with valid supplied image IDs and pixel bounds, or abstain."
                                 )
                             ],
@@ -2019,6 +2032,8 @@ class DrawingAgent:
                     if isinstance(exc, DelegationRequired):
                         self.delegation_rejections += 1
                         result["instruction"] = str(exc)
+                    if isinstance(exc,TextAnswerRequired):
+                        result['instruction']=str(exc)
                 self.tool_log.append(
                     {
                         "name": function.name,

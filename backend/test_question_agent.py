@@ -10,7 +10,7 @@ from google.genai import types
 from PIL import Image
 
 from app import app
-from question_agent import AgentRequest, DrawingAgent, declarations
+from question_agent import AgentRequest, DrawingAgent, TextAnswerRequired, declarations
 
 
 def response(name, args, *, signature=None):
@@ -95,6 +95,34 @@ def test_direct_answer_never_initializes_algorithms_or_specialist():
     assert result["status"] == "ok" and not result["algorithm_used"]
     a.algorithm_factory.assert_not_called()
     a.specialist_factory.assert_not_called()
+
+
+def test_original_text_answer_preserves_significant_leading_zero():
+    value=agent(mode='direct')
+    value.request=AgentRequest(question='Read the source room identifier.',unit='text',mode='direct')
+    assert value.finish({**final(),'answer':'010.01','unit':'text'})['answer']=='010.01'
+    with pytest.raises(TextAnswerRequired,match='original source transcription as a JSON string'):
+        value.finish({**final(),'answer':10.01,'unit':'text'})
+
+
+def test_numeric_text_rejection_has_actionable_tool_feedback_and_no_coercion():
+    value=agent(response('submit_answer',{**final(),'answer':10.01,'unit':'text'}),
+                response('submit_answer',{**final(),'answer':'010.01','unit':'text'}),mode='direct')
+    value.request=AgentRequest(question='Read the source room identifier.',unit='text',mode='direct')
+    result=value.run()
+    assert result['answer']['answer']=='010.01' and result['stop_reason']=='answered'
+    rejected=result['tool_trace'][0]['result']
+    assert rejected['error_code']=='TextAnswerRequired'
+    assert 'original source transcription as a JSON string' in rejected['instruction']
+    assert 'leading zeros' in rejected['instruction']
+
+
+@pytest.mark.parametrize('answer,unit',[(3,'count'),(18.75,'m2')])
+def test_original_numeric_count_and_direct_printed_area_answers_remain_numeric(answer,unit):
+    value=agent(mode='direct')
+    value.request=AgentRequest(question='Read the requested source value.',unit=unit,mode='direct')
+    result=value.finish({**final(),'answer':answer,'unit':unit})
+    assert result['answer']==answer and isinstance(result['answer'],(int,float))
 
 
 @pytest.mark.parametrize("unit", ["rooms", " floors ", "door openings", "bathtubs"])
