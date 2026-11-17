@@ -284,9 +284,14 @@ def test_router_training_projection_explicitly_disables_thinking_without_gold_le
     monkeypatch.setitem(sys.modules, "datasets", SimpleNamespace(Dataset=Dataset, Image=None, Sequence=None))
     row = {"prompt": [{"role": "user", "content": "Question source"}],
            "completion": [{"role": "assistant", "content": "{}"}], "target": {"never": "copied outside completion"}}
-    projected = train.project_dataset("router", [row], Path("unused"))
-    assert projected[0]["chat_template_kwargs"] == {"enable_thinking": False}
-    assert set(projected[0]) == {"prompt", "completion", "chat_template_kwargs"}
+    tokenizer = object()
+    def prepare(actual, record):
+        assert actual is tokenizer and record is row
+        return {"input_ids": [10, 11, 2], "attention_mask": [1, 1, 1], "labels": [-100, 11, 2]}
+    monkeypatch.setattr(train, "prepare_router_example", prepare)
+    projected = train.project_dataset("router", [row], Path("unused"), tokenizer)
+    assert projected[0]["labels"] == [-100, 11, 2]
+    assert set(projected[0]) == {"input_ids", "attention_mask", "labels"}
     assert "chat_template_kwargs" not in row
     assert train.config("router")["router_chat_template_kwargs"] == {"enable_thinking": False}
 
@@ -434,6 +439,49 @@ def test_real_package_compatibility_fixture_reports_actual_interfaces():
     assert proof["real_arrow_typed_content_passed"] and proof["real_text_collator_masked_labels_passed"]
     assert proof["vision_constructor_kwargs_bound"] and proof["models_loaded"] is False
     assert "chat_template" in proof["runtime_interfaces"]["vision_collator_signature"]
+
+
+class BoundaryTokenizerFixture:
+    """Synthetic BPE boundary example; not a substitute for pinned Qwen checks."""
+    eos_token = "<|im_end|>"
+    prefix_text = "HEADER<think>\n\n</think>\n\n"
+    target = '{"scope":"all"}'
+    def apply_chat_template(self, messages, tokenize, add_generation_prompt, **kwargs):
+        assert kwargs["enable_thinking"] is False
+        if add_generation_prompt:
+            return [10, 11] if tokenize else self.prefix_text
+        return [10, 99, 2, 30] if tokenize else self.prefix_text + self.target + self.eos_token + "\n"
+    def encode(self, text, add_special_tokens):
+        assert add_special_tokens is False and text == self.target + self.eos_token + "\n"
+        return [20, 2, 30]
+    def decode(self, ids, **kwargs):
+        return "".join({10: "HEADER", 11: self.prefix_text[6:], 99: self.prefix_text[6:] + self.target,
+                        20: self.target, 2: self.eos_token, 30: "\n"}[token] for token in ids)
+
+
+def test_conditional_router_stream_preserves_native_bytes_and_prefix_despite_bpe_boundary():
+    tokenizer = BoundaryTokenizerFixture()
+    row = {"id": "synthetic-token-boundary-fixture", "prompt": [{"role": "user", "content": "Scope?"}],
+           "completion": [{"role": "assistant", "content": tokenizer.target}]}
+    diagnostic = train.router_boundary_diagnostic(tokenizer, row)
+    assert diagnostic["native_text_prefix_matches"] and not diagnostic["native_token_prefix_matches"]
+    assert diagnostic["first_divergent_token_index"] == 1
+    prepared = train.prepare_router_example(tokenizer, row)
+    assert prepared["input_ids"][:2] == [10, 11]
+    assert prepared["labels"] == [-100, -100, 20, 2, 30]
+    assert tokenizer.decode(prepared["input_ids"]) == tokenizer.prefix_text + tokenizer.target + tokenizer.eos_token + "\n"
+
+
+def test_router_preparation_rejects_changed_native_control_format_instead_of_masking_offsets():
+    tokenizer = BoundaryTokenizerFixture()
+    original = tokenizer.apply_chat_template
+    def changed(messages, tokenize, add_generation_prompt, **kwargs):
+        value = original(messages, tokenize, add_generation_prompt, **kwargs)
+        return value.replace("<think>", "<changed>") if not tokenize and not add_generation_prompt else value
+    tokenizer.apply_chat_template = changed
+    row = {"prompt": [{"role": "user", "content": "Source"}], "completion": [{"role": "assistant", "content": tokenizer.target}]}
+    with pytest.raises(ValueError, match="Native nonthinking rendered conversation differs"):
+        train.prepare_router_example(tokenizer, row)
 
 
 def test_actual_tensor_mask_excludes_prompt_image_padding_and_requires_end_turn():

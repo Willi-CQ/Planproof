@@ -75,6 +75,7 @@ def config(task):
             "max_attempts": 2, "training_device_seconds_max": 7200,
             "job_wall_seconds": 1560, "allocation_wall_seconds": 1800, "soft_training_seconds": 1200,
             "router_chat_template_kwargs": {"enable_thinking": False},
+            "router_token_contract": "native-nonthinking-prefix+separate-gold-native-endturn-v1",
             "heldout_generation_seconds": 120, "heldout_generation_max_rows": 4,
             "generation_enable_thinking": False,
             "checkpoint_steps": 25, "checkpoint_seconds": 300, "checkpoint_limit": 2,
@@ -377,11 +378,57 @@ def cpu_compatibility_fixture():
             "runtime_interfaces": runtime_interfaces(), "models_loaded": False}
 
 
-def project_dataset(task, rows, root):
+def router_boundary_diagnostic(tokenizer, row):
+    kwargs = config("router")["router_chat_template_kwargs"]
+    prefix = tokenizer.apply_chat_template(row["prompt"], tokenize=True, add_generation_prompt=True, truncation=False, **kwargs)
+    complete = tokenizer.apply_chat_template(row["prompt"] + row["completion"], tokenize=True, add_generation_prompt=False, truncation=False, **kwargs)
+    prefix_text = tokenizer.apply_chat_template(row["prompt"], tokenize=False, add_generation_prompt=True, **kwargs)
+    complete_text = tokenizer.apply_chat_template(row["prompt"] + row["completion"], tokenize=False, add_generation_prompt=False, **kwargs)
+    first = next((index for index, pair in enumerate(zip(prefix, complete)) if pair[0] != pair[1]), min(len(prefix), len(complete)))
+    start, end = max(0, first - 8), first + 12
+    return {"id": row["id"], "enable_thinking": False, "prompt_tokens": len(prefix), "native_complete_tokens": len(complete),
+            "native_token_prefix_matches": complete[:len(prefix)] == prefix,
+            "native_text_prefix_matches": complete_text.startswith(prefix_text), "first_divergent_token_index": first,
+            "prefix_boundary_ids": prefix[start:end], "complete_boundary_ids": complete[start:end],
+            "prefix_boundary_decoded": tokenizer.decode(prefix[start:end], skip_special_tokens=False, clean_up_tokenization_spaces=False),
+            "complete_boundary_decoded": tokenizer.decode(complete[start:end], skip_special_tokens=False, clean_up_tokenization_spaces=False),
+            "prefix_rendered_tail": prefix_text[-160:], "complete_rendered_boundary": complete_text[max(0, len(prefix_text) - 80):len(prefix_text) + 160]}
+
+
+def prepare_router_example(tokenizer, row):
+    """Conditional token stream, never character-offset labels or truncated JSON.
+
+    BPE may merge the rendered prefix's last whitespace with a following JSON
+    token when encoding the whole conversation. Generation cannot undo an input
+    prefix token. Train its exact official generation prefix plus separately
+    tokenized continuation; require the identical native rendered UTF-8 bytes.
+    """
+    kwargs = config("router")["router_chat_template_kwargs"]
+    prefix = tokenizer.apply_chat_template(row["prompt"], tokenize=True, add_generation_prompt=True, truncation=False, **kwargs)
+    prefix_text = tokenizer.apply_chat_template(row["prompt"], tokenize=False, add_generation_prompt=True, **kwargs)
+    native = tokenizer.apply_chat_template(row["prompt"] + row["completion"], tokenize=False, add_generation_prompt=False, **kwargs)
+    if len(row["completion"]) != 1 or row["completion"][0].get("role") != "assistant" or not tokenizer.eos_token:
+        raise ValueError("Router continuation needs one assistant target and its native end-turn token")
+    target = row["completion"][0]["content"]
+    continuation_text = target + tokenizer.eos_token + "\n"
+    if native != prefix_text + continuation_text:
+        raise ValueError("Native nonthinking rendered conversation differs from prefix plus exact gold/native end-turn")
+    continuation = tokenizer.encode(continuation_text, add_special_tokens=False)
+    ids = prefix + continuation
+    if not prefix or not continuation or ids[:len(prefix)] != prefix:
+        raise ValueError("Official nonthinking generation token prefix is not preserved")
+    decoded = tokenizer.decode(ids, skip_special_tokens=False, clean_up_tokenization_spaces=False)
+    if decoded.encode("utf-8") != native.encode("utf-8"):
+        raise ValueError("Conditional router token stream changed the native rendered conversation bytes")
+    return {"input_ids": ids, "attention_mask": [1] * len(ids), "labels": [-100] * len(prefix) + continuation}
+
+
+def project_dataset(task, rows, root, processor=None):
     from datasets import Dataset, Image, Sequence
     if task == "router":
-        return Dataset.from_list([{**{k: row[k] for k in ("prompt", "completion")},
-                                   "chat_template_kwargs": {"enable_thinking": False}} for row in rows])
+        if processor is None:
+            raise ValueError("Router training projection requires the exact pinned tokenizer")
+        return Dataset.from_list([prepare_router_example(processor, row) for row in rows])
     projected = [{"messages": normalize_vision_messages(row["messages"]), "images": [str(environment.safe_file(root, p)) for p in row["images"]]} for row in rows]
     return Dataset.from_list(projected).cast_column("images", Sequence(Image()))
 
@@ -903,6 +950,8 @@ def admit_only(args):
         if args.task == "router":
             collator = DataCollatorForLanguageModeling(pad_token_id=tokenizer.pad_token_id)
             dataset = rows
+            result["router_boundary_diagnostic"] = router_boundary_diagnostic(tokenizer, rows[0])
+            print(json.dumps({"router_boundary_diagnostic": result["router_boundary_diagnostic"]}), flush=True)
         else:
             collator = DataCollatorForVisionLanguageModeling(processor=processor, assistant_only_loss=True,
                                                             completion_only_loss=False, max_length=None, chat_template=training)
@@ -916,13 +965,11 @@ def admit_only(args):
                 if args.task == "router":
                     prefix = tokenizer.apply_chat_template(row["prompt"], tokenize=True, add_generation_prompt=True, truncation=False,
                                                            **cfg["router_chat_template_kwargs"])
-                    complete = tokenizer.apply_chat_template(row["prompt"] + row["completion"], tokenize=True,
-                                                             add_generation_prompt=False, truncation=False, **cfg["router_chat_template_kwargs"])
-                    if complete[:len(prefix)] != prefix or len(prefix) >= len(complete):
-                        raise ValueError("Router native chat template does not preserve a nonempty completion prefix")
-                    mask = [0] * len(prefix) + [1] * (len(complete) - len(prefix))
-                    labels = [token_id if included else -100 for token_id, included in zip(complete, mask, strict=True)]
-                    batch = collator([{"input_ids": complete, "labels": labels}])
+                    prepared = prepare_router_example(tokenizer, row)
+                    if prepared["input_ids"][:len(prefix)] != prefix:
+                        raise ValueError("CPU prepared stream lost the exact native generation prefix")
+                    mask = [0] * len(prefix) + [1] * (len(prepared["input_ids"]) - len(prefix))
+                    batch = collator([prepared])
                     allowed = torch.tensor([mask])
                     target = row["completion"][0]["content"]
                 else:
@@ -1121,8 +1168,8 @@ def run(args):
             raise RuntimeError("Actual CUDA SM75 T4 training device unavailable")
         torch.cuda.reset_peak_memory_stats(0)
         set_seed(cfg["seed"])
-        dataset = project_dataset(args.task, rows, args.data_root)
         model, processor, parameters = load_training_model(cfg, args.model_root, checkpoint)
+        dataset = project_dataset(args.task, rows, args.data_root, processor)
         expected_step = prior_checkpoint["global_step"] if prior_checkpoint else 0
         callback = safety_callback(cfg, started, elapsed_before, binding, smoke=checkpoint is None, expected_resume_step=expected_step)
         trainer = make_trainer(cfg, model, processor, dataset, args.out / "checkpoints", callback)
