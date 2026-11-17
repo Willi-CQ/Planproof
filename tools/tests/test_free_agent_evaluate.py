@@ -175,3 +175,47 @@ def test_supervisor_cancellation_stops_active_child_before_unwinding(tmp_path,mo
     with pytest.raises(evaluation.EvaluationCancelled):
         evaluation.run_attempt({'id':'owned','source_sha256':'owned-source'},args,tmp_path/'selection.json',tmp_path)
     assert events==[('wait',evaluation.CASE_TIMEOUT),('kill',19431,evaluation.signal.SIGKILL),('wait',10)]
+
+
+def test_cold_wire_gate_disables_thinking_and_shares_one_110_second_deadline(tmp_path,monkeypatch):
+    created=[]
+    requests=[]
+    closed=[]
+    class Transport:
+        events=[]
+
+        def __init__(self,*args,**kwargs):
+            created.append(kwargs)
+
+        def generate(self,history,tools,**kwargs):
+            requests.append(kwargs)
+            call=SimpleNamespace(name='record_visual_probe',id='owned-probe',
+                                 args={'image_id':'probe','marker':'7319','color':'blue'}) if len(requests)==1 else SimpleNamespace(
+                                     name='finish_visual_probe',args={'probe_id':'receipt-4d91'})
+            return SimpleNamespace(content=SimpleNamespace(parts=[SimpleNamespace(function_call=call)]))
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setitem(sys.modules,'gemini_transport',SimpleNamespace(RetryPolicy=lambda **kwargs:SimpleNamespace(**kwargs),
+        response_candidate=lambda response:response,failure_info=lambda exc:{'error_type':type(exc).__name__}))
+    monkeypatch.setitem(sys.modules,'open_model_transport',SimpleNamespace(OpenModelTransport=Transport,
+        settings=lambda:('http://127.0.0.1:8080/v1','owned')))
+    monkeypatch.setitem(sys.modules,'question_agent',SimpleNamespace(declaration=lambda *args:None))
+    # Real SDK Content type remains in use; first candidate.content must be typed.
+    from google.genai import types
+    original=Transport.generate
+    def typed_generate(self,*args,**kwargs):
+        result=original(self,*args,**kwargs)
+        call=result.content.parts[0].function_call
+        result.content=types.Content(role='model',parts=[types.Part(function_call=types.FunctionCall(
+            name=call.name,args=call.args,id=getattr(call,'id','owned-finish')))])
+        return result
+    monkeypatch.setattr(Transport,'generate',typed_generate)
+    monkeypatch.setattr(evaluation.time,'monotonic',lambda:100.0)
+    receipt=evaluation.mixed_image_tool_smoke('owned',tmp_path)
+    assert receipt['status']=='passed' and closed==[True]
+    assert created[0]['enable_thinking'] is False
+    assert created[0]['policy'].attempt_seconds==75 and created[0]['policy'].turn_seconds==110
+    assert requests==[{'deadline':210.0},{'deadline':210.0}]
+    assert evaluation.CASE_TIMEOUT==150
