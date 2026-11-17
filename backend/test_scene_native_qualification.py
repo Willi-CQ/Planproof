@@ -132,6 +132,29 @@ def test_two_printed_quantities_in_one_room_remain_ambiguous():
         execute(result, numbered_area('2.09'))
 
 
+def test_split_pdf_numeric_and_unit_spans_form_one_printed_quantity():
+    def draw(pdf):
+        pdf.draw_rect([20, 30, 200, 200], color=(0, 0, 0), width=.8)
+        pdf.insert_text((50, 80), '2.09')
+        pdf.insert_text((50, 100), 'Reduit')
+        pdf.insert_text((50, 120), '12.5')
+        pdf.insert_text((76, 120), 'm2')
+    result = build_scene(pdf_page(draw), 0, recipe())
+    assert execute(result, numbered_area('2.09'))['value'] == 12.5
+    assert any(fact.label == '12.5 m2' for fact in result.objects)
+
+
+def test_distant_unit_does_not_convert_a_room_number_into_area():
+    def draw(pdf):
+        pdf.draw_rect([20, 30, 280, 210], color=(0, 0, 0), width=.8)
+        pdf.insert_text((50, 80), '2.09')
+        pdf.insert_text((50, 100), 'Reduit')
+        pdf.insert_text((50, 120), '12.5')
+        pdf.insert_text((230, 120), 'm2')
+    result = build_scene(pdf_page(draw), 0, recipe())
+    assert not any(fact.quantities for fact in result.objects if fact.category == 'room')
+
+
 def test_multiple_room_numbers_inside_one_boundary_do_not_get_shared_quantity():
     def draw(pdf):
         printed_room(pdf)
