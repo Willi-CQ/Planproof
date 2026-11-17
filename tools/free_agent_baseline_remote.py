@@ -20,6 +20,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from tools.free_agent_gpu import mounted,gpu_snapshot,start_server,stop_server  # noqa: E402
 from tools.free_agent_remote import ROOT,POLICY,python311,command,remote_guard,digest,dump,prepare_font  # noqa: E402
 from tools import free_agent_evaluate as evaluation  # noqa: E402
+from tools.free_agent_prebuilt import copy_runtime_tree,verify_cache,verify_runtime_tree  # noqa: E402
 
 
 FAMILIES=('Qwen3.5-4B','Qwen3.5-9B')
@@ -51,6 +52,19 @@ def verified_runtime(preflight,cache,pins):
     if proof.get('status')!='passed' or proof.get('multimodal_tool_smoke',{}).get('passed') is not True:
         raise RuntimeError('A passed real multimodal/native-tool GPU preflight is required')
     binary=preflight/'llama-runtime/llama-server'
+    if pins['runtime'].get('prebuilt'):
+        prebuilt=mounted('free-agent-prebuilt-runtime/runtime').parent
+        cached=verify_cache(prebuilt,pins)
+        if proof.get('prebuilt_cache',{}).get('receipt_sha256')!=digest(prebuilt/'receipt.json') or proof.get('runtime_tree')!=cached['runtime_tree']:
+            raise RuntimeError('Actual preflight is not bound to the approved full prebuilt tree')
+        verify_runtime_tree(preflight/'llama-runtime',cached['runtime_tree'])
+        archive=preflight/'runtime-source.tar'
+        if digest(archive)!=cached['runtime_source_sha256'] or proof.get('source_commit')!=pins['runtime']['commit']:
+            raise RuntimeError('Actual preflight source archive differs from prebuilt policy')
+        return binary,{'server_sha256':cached['runtime_build']['server_sha256'],'runtime_tree':cached['runtime_tree'],
+            'preflight_receipt_sha256':digest(preflight/'receipt.json'),'cache_receipt_sha256':digest(prebuilt/'receipt.json'),
+            'runtime_source_sha256':cached['runtime_source_sha256'],'runtime_commit':cached['source_commit'],
+            'source_commit_verification':'prebuilt verified assets + git-archive PAX comment','actual_preflight_passed':True}
     expected=proof.get('runtime_build',{}).get('server_sha256')
     cached=json.loads((cache/'receipt.json').read_text())
     if not expected:
@@ -192,9 +206,12 @@ def run(out):
         binary,runtime=verified_runtime(preflight,cache,pins)
         # /kaggle/input can be noexec: copy only the hash-verified runtime binary.
         executable=out/'llama-runtime/llama-server'
-        executable.parent.mkdir()
-        shutil.copy2(binary,executable)
-        executable.chmod(0o755)
+        if runtime.get('runtime_tree'):
+            executable=copy_runtime_tree(binary.parent,executable.parent,runtime['runtime_tree'])
+        else:
+            executable.parent.mkdir()
+            shutil.copy2(binary,executable)
+            executable.chmod(0o755)
         if digest(executable)!=runtime['server_sha256']:
             raise RuntimeError('Runtime copy hash mismatch')
         receipt['runtime']=runtime

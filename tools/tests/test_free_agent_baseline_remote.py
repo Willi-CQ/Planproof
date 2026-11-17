@@ -119,3 +119,27 @@ def test_comparison_requires_both_six_actual_attempts_and_completed_evaluators()
     assert not baseline.comparison_state([dict(completed),{**completed,'actual_case_attempts':5}])
     assert not baseline.comparison_state([dict(completed),{**completed,'evaluation_status':'adapter_gate_failed'}])
     assert not baseline.comparison_state([dict(completed),{**completed,'status':'failed'}])
+
+
+def test_prebuilt_baseline_requires_actual_preflight_library_and_source_binding(tmp_path,monkeypatch):
+    preflight,cache,pins,binary=runtime_packet(tmp_path)
+    from tools.free_agent_prebuilt import runtime_tree
+    library=binary.parent/'libggml.so'
+    library.write_bytes(b'owned library identity')
+    tree=runtime_tree(binary.parent)
+    source=preflight/'runtime-source.tar'
+    source.write_bytes((cache/'llama-source.tar').read_bytes())
+    cached={'runtime_tree':tree,'runtime_build':{'server_sha256':baseline.digest(binary)},
+            'runtime_source_sha256':baseline.digest(source),'source_commit':pins['runtime']['commit']}
+    proof=json.loads((preflight/'receipt.json').read_text())
+    proof.update(runtime_tree=tree,source_commit=pins['runtime']['commit'],
+                 prebuilt_cache={'receipt_sha256':baseline.digest(cache/'receipt.json')})
+    baseline.dump(preflight/'receipt.json',proof)
+    pins['runtime']['prebuilt']={'tag':'synthetic'}
+    monkeypatch.setattr(baseline,'mounted',lambda relative:cache/'runtime')
+    monkeypatch.setattr(baseline,'verify_cache',lambda *args:cached)
+    actual,receipt=baseline.verified_runtime(preflight,tmp_path/'ignored-old-GGUF-source',pins)
+    assert actual==binary and receipt['runtime_tree']==tree
+    library.write_bytes(b'changed')
+    with pytest.raises(ValueError,match='hashes'):
+        baseline.verified_runtime(preflight,cache,pins)

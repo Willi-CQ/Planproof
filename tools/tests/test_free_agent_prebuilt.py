@@ -1,13 +1,16 @@
 """Synthetic archive/hash contracts; no downloaded binaries or model execution."""
 import io
+import json
 from pathlib import Path
 import sys
 import tarfile
+from types import SimpleNamespace
 
 import pytest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 from tools import free_agent_prebuilt as prebuilt  # noqa: E402
+from tools import free_agent_gpu as gpu  # noqa: E402
 
 
 def archive(path,entries):
@@ -79,3 +82,94 @@ def test_official_asset_policy_requires_source_commit_and_total_compressed_budge
     pins['runtime']['prebuilt']['assets'][0]['download_url']='https://untrusted.example/runtime.tar.gz'
     with pytest.raises(ValueError,match='official'):
         prebuilt.approved_assets(pins)
+
+
+def cache_packet(tmp_path):
+    cache=tmp_path/'cache'
+    runtime=cache/'runtime'
+    runtime.mkdir(parents=True)
+    (runtime/'llama-server').write_bytes(b'fake never executed')
+    (runtime/'libggml.so').write_bytes(b'owned library identity')
+    assets=[]
+    observed=[]
+    for name,raw in (('runtime.tar.gz',b'fake-runtime'),('cudart.tar.gz',b'fake-cudart')):
+        path=cache/'assets'/name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(raw)
+        item={'name':name,'bytes':len(raw),'sha256':prebuilt.digest(path),
+              'download_url':'https://github.com/ggml-org/llama.cpp/releases/download/b1/'+name}
+        assets.append(item)
+        observed.append(item)
+    pins={'runtime':{'commit':'b'*40,'prebuilt':{'tag':'b1','source_commit':'b'*40,'assets':assets}}}
+    with tarfile.open(cache/'runtime-source.tar','w',format=tarfile.PAX_FORMAT,pax_headers={'comment':'b'*40}):
+        pass
+    receipt={'schema':'planproof-official-prebuilt-runtime-v1','status':'passed','source_commit':'b'*40,
+             'assets':observed,'runtime_source_sha256':prebuilt.digest(cache/'runtime-source.tar'),
+             'runtime_tree':prebuilt.runtime_tree(runtime),'runtime_build':{'server_sha256':prebuilt.digest(runtime/'llama-server')}}
+    prebuilt.dump(cache/'receipt.json',receipt)
+    return cache,pins,receipt
+
+
+def test_cache_assets_source_commit_and_library_tree_are_bound(tmp_path):
+    cache,pins,receipt=cache_packet(tmp_path)
+    assert prebuilt.verify_cache(cache,pins)==receipt
+    (cache/'runtime/libggml.so').write_bytes(b'changed library')
+    with pytest.raises(ValueError,match='hashes'):
+        prebuilt.verify_cache(cache,pins)
+
+
+def test_prebuilt_selection_never_falls_back_to_compiling_old_model_cache(tmp_path,monkeypatch):
+    policy=tmp_path/'policy'
+    policy.mkdir()
+    (policy/'runtime-pins.json').write_text(json.dumps({'runtime':{'prebuilt':{'tag':'b1'}}}))
+    monkeypatch.setattr(gpu,'POLICY',policy)
+    monkeypatch.setattr(gpu,'mounted',lambda relative:(_ for _ in ()).throw(RuntimeError('missing prebuilt')))
+    monkeypatch.setattr(gpu,'build_runtime',lambda *args:pytest.fail('must not compile'))
+    with pytest.raises(RuntimeError,match='missing prebuilt'):
+        gpu.runtime_from_cache(tmp_path/'old-cache',tmp_path/'out',{})
+
+
+def test_gpu_reuse_copies_all_verified_libraries_and_source_proof(tmp_path,monkeypatch):
+    cache,pins,proof=cache_packet(tmp_path)
+    policy=tmp_path/'policy'
+    policy.mkdir()
+    prebuilt.dump(policy/'runtime-pins.json',pins)
+    monkeypatch.setattr(gpu,'POLICY',policy)
+    monkeypatch.setattr(gpu,'mounted',lambda relative:cache/'runtime')
+    output=tmp_path/'gpu-output'
+    output.mkdir()
+    receipt={}
+    binary=gpu.runtime_from_cache(tmp_path/'ignored-old-cache',output,receipt)
+    assert binary.read_bytes()==b'fake never executed'
+    assert (binary.parent/'libggml.so').read_bytes()==b'owned library identity'
+    assert receipt['runtime_tree']==proof['runtime_tree']
+    assert prebuilt.digest(output/'runtime-source.tar')==proof['runtime_source_sha256']
+
+
+def test_server_help_and_worker_use_only_trusted_runtime_library_directories(tmp_path,monkeypatch):
+    root=tmp_path/'runtime'
+    root.mkdir()
+    binary=root/'llama-server'
+    binary.write_bytes(b'fake never executed')
+    library=root/'nested/libggml.so'
+    library.parent.mkdir()
+    library.write_bytes(b'owned library')
+    calls=[]
+    process=SimpleNamespace(poll=lambda:None)
+    monkeypatch.setenv('LD_LIBRARY_PATH','/untrusted/image/cuda13')
+    monkeypatch.setenv('LD_PRELOAD','/untrusted/preload.so')
+    def help_probe(*args,**kwargs):
+        calls.append(kwargs['env'])
+        return SimpleNamespace(returncode=0,stdout='--fit --flash-attn',stderr='')
+    def spawn(*args,**kwargs):
+        calls.append(kwargs['env'])
+        return process
+    monkeypatch.setattr(gpu.subprocess,'run',help_probe)
+    monkeypatch.setattr(gpu.subprocess,'Popen',spawn)
+    monkeypatch.setattr(gpu,'local_json',lambda *args,**kwargs:{'status':'ok'})
+    actual,log,receipt=gpu.start_server(binary,tmp_path,'owned',tmp_path)
+    log.close()
+    assert actual is process and receipt['load_seconds']>=0
+    assert len(calls)==2 and calls[0]==calls[1]
+    assert calls[0]['LD_LIBRARY_PATH'].split(prebuilt.os.pathsep)==[str(root),str(library.parent)]
+    assert 'LD_PRELOAD' not in calls[0]

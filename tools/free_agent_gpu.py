@@ -15,6 +15,7 @@ import time
 import urllib.request
 
 from tools.free_agent_remote import POLICY, build_runtime, digest, dump, prepare_font, remote_guard
+from tools.free_agent_prebuilt import copy_runtime_tree,verify_cache
 
 
 def mounted(relative):
@@ -46,6 +47,19 @@ def gpu_snapshot():
 
 
 def runtime_from_cache(cache, out, receipt):
+    pins=json.loads((POLICY/'runtime-pins.json').read_text())
+    if pins['runtime'].get('prebuilt'):
+        # Selecting a prebuilt policy makes absence/invalidity fatal: never compile
+        # the old GGUF cache source under the new source identity.
+        prebuilt=mounted('free-agent-prebuilt-runtime/runtime').parent
+        proof=verify_cache(prebuilt,pins)
+        binary=copy_runtime_tree(prebuilt/'runtime',out/'llama-runtime',proof['runtime_tree'])
+        import shutil
+        shutil.copy2(prebuilt/'runtime-source.tar',out/'runtime-source.tar')
+        receipt.update(runtime_build=proof['runtime_build'],runtime_tree=proof['runtime_tree'],
+                       runtime_source_sha256=proof['runtime_source_sha256'],source_commit=proof['source_commit'],
+                       prebuilt_cache={'receipt_sha256':digest(prebuilt/'receipt.json'),'assets':proof['assets']})
+        return binary
     source_receipt = json.loads((cache / 'receipt.json').read_text())
     built = cache / 'llama-runtime/llama-server'
     if built.is_file():
@@ -81,14 +95,22 @@ def server_arguments(binary, model_root, family, *, context=16384):
 
 def start_server(binary, model_root, family, out, *, context=16384):
     args = server_arguments(binary, model_root, family, context=context)
-    help_result = subprocess.run([str(binary), '--help'], capture_output=True, text=True, timeout=20)
+    env = os.environ.copy()
+    env['CUDA_VISIBLE_DEVICES'] = '0'
+    # These directories contain only copied, manifest-verified runtime files.
+    # Prefer matchedCUDA12.8 libraries to unrelated imageCUDA13 defaults.
+    runtime=Path(binary).resolve().parent
+    library_dirs=sorted({str(path.parent) for path in runtime.rglob('*') if '.so' in path.name and path.is_file()})
+    env['LD_LIBRARY_PATH']=os.pathsep.join([str(runtime),*library_dirs])
+    env.pop('LD_PRELOAD',None)
+    help_result = subprocess.run([str(binary), '--help'], capture_output=True, text=True, timeout=20,env=env)
+    if help_result.returncode:
+        raise RuntimeError('Verified runtime dependency/help admission failed')
     help_text = help_result.stdout + help_result.stderr
     if '--fit' in help_text:
         args += ['--fit', 'off']
     if '--flash-attn' in help_text:
         args += ['--flash-attn', 'off']
-    env = os.environ.copy()
-    env['CUDA_VISIBLE_DEVICES'] = '0'
     log = (out / f'{family}-server.log').open('w')
     process = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, env=env)
     started = time.monotonic()
@@ -98,7 +120,8 @@ def start_server(binary, model_root, family, out, *, context=16384):
                 raise RuntimeError(f'{family} server exited during loading')
             try:
                 if local_json('/health', timeout=2).get('status') == 'ok':
-                    return process, log, {'load_seconds': time.monotonic() - started, 'arguments': args}
+                    return process, log, {'load_seconds': time.monotonic() - started, 'arguments': args,
+                                         'trusted_library_directories':[str(runtime),*library_dirs]}
             except Exception:
                 pass
             time.sleep(1)

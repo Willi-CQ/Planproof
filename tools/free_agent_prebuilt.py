@@ -93,7 +93,7 @@ def safe_extract(archive,destination,archive_root,budget):
             terminal(relative,set())
         for relative,member in members.items():
             target=destination/relative
-            if any(parent.is_symlink() for parent in target.parents if parent!=destination.parent):
+            if any(parent.is_symlink() for parent in target.parents if parent==destination or destination in parent.parents):
                 raise ValueError('Archive extraction traverses existing symlink')
             if target.exists() or target.is_symlink():
                 if member.isdir() and target.is_dir() and not target.is_symlink():
