@@ -29,11 +29,31 @@ HARD_SECONDS = 3600
 QUOTA_AGE_SECONDS = 3600
 STAGE_MIN_SECONDS = 180
 FINALIZE_SECONDS = 30
+PROFILE_ENV = 'PLANPROOF_TRAIN_EXECUTION_PROFILE'
+PRIOR_LEDGER_SHA256 = '59a6eda4d93ddc0e2f02c8a013b85fb576fe05a5560ca59f13eb43aaefd110a0'
 
 
-def quota_attestation(observed_at, other_seconds, *, now=None):
-    if type(other_seconds) is not int or not 0 <= other_seconds <= 14400:
-        raise ValueError('Prior development accounting must leave 7200 device-seconds for both attempts')
+def profile_limits(profile='default'):
+    if profile == 'default':
+        return {'setup': SETUP_SECONDS, 'child': CHILD_SECONDS, 'soft': SOFT_SECONDS,
+                'hard': HARD_SECONDS, 'reservation': 3600, 'training': 7200, 'historical': 0}
+    if profile == 'repair40':
+        return {'setup': 300, 'child': 1020, 'soft': 2370, 'hard': 2400,
+                'reservation': 2400, 'training': 4800, 'historical': 7200}
+    raise ValueError('Unknown training execution profile')
+
+
+def validate_profile(profile):
+    limits = profile_limits(profile)
+    if os.environ.get(PROFILE_ENV, 'default') != profile:
+        raise ValueError('CLI and environment training execution profiles must match explicitly')
+    return limits
+
+
+def quota_attestation(observed_at, other_seconds, *, now=None, profile='default'):
+    limits = profile_limits(profile)
+    if type(other_seconds) is not int or not 0 <= other_seconds <= 21600 - limits['training'] - limits['historical']:
+        raise ValueError('Prior nontraining accounting must leave historical and new training reservations intact')
     try:
         observed = datetime.fromisoformat(observed_at.replace('Z', '+00:00'))
     except (ValueError, AttributeError) as exc:
@@ -65,7 +85,7 @@ def discover_inputs():
     return data, wheels, models, admissions
 
 
-def verify_cpu_proofs(data, wheels, models, admissions):
+def verify_cpu_proofs(data, wheels, models, admissions, *, profile='default'):
     """Metadata gate before setup or training; child repeats complete binding checks."""
     manifest = json.loads((data / 'manifest.json').read_text(encoding='utf-8'))
     if manifest.get('schema') != 'planproof-owned-data-v1':
@@ -87,6 +107,10 @@ def verify_cpu_proofs(data, wheels, models, admissions):
         if admission.get('manifest_sha256') != digest(data / 'manifest.json'):
             raise ValueError('CPU admission refers to another owned data packet')
         binding = proof.get('binding', {})
+        if profile == 'repair40':
+            from tools.free_agent_train import config, identity
+            if proof.get('execution_profile') != profile or binding.get('configuration_sha256') != identity(config(task)):
+                raise ValueError('Repair training requires a fresh CPU admission for its exact execution profile')
         expected = {'model_receipt_sha256': digest(models[task] / 'model-receipt.json'),
                     'base_revision': environment.MODELS[task]['revision'],
                     'environment_lock_sha256': digest(wheels / 'environment-lock.json'),
@@ -105,10 +129,40 @@ def verify_cpu_proofs(data, wheels, models, admissions):
             'cpu_admissions': proof_inputs}
 
 
-def initial_ledger(attestation):
-    return {'schema': 'planproof-training-ledger-v1', 'paid_spend_eur': 0,
-            'training_device_seconds_max': 7200, 'development_device_seconds_max': 21600,
-            'reserved_final_device_seconds': 7200, 'attempts': [], **attestation}
+def prior_history(path):
+    """Only the explicitly approved failed V1 ledger can open the repair phase."""
+    path = Path(path)
+    if digest(path) != PRIOR_LEDGER_SHA256:
+        raise ValueError('Original failed training ledger bytes do not match the approved SHA256')
+    prior = json.loads(path.read_text(encoding='utf-8'))
+    rows = prior.get('attempts', [])
+    if (prior.get('schema') != 'planproof-training-ledger-v1' or prior.get('paid_spend_eur') != 0
+            or prior.get('training_device_seconds_max') != 7200
+            or prior.get('development_device_seconds_max') != 21600
+            or prior.get('reserved_final_device_seconds') != 7200 or len(rows) != 2
+            or {row.get('task') for row in rows} != set(TASKS)
+            or len({row.get('id') for row in rows}) != 2
+            or any(row.get('status') != 'failed' or row.get('reserved_device_seconds') != 3600
+                   or row.get('allocated_gpus') != 2 or row.get('receipt', {}).get('global_step') not in (None, 0)
+                   for row in rows)):
+        raise ValueError('Original ledger must retain both failed zero-step reservations')
+    return {'schema': 'planproof-training-ledger-history-v1', 'source_ledger_sha256': digest(path),
+            'source_ledger_path': 'prior-training-ledger.json', 'attempts': rows, 'reserved_device_seconds': 7200}
+
+
+def initial_ledger(attestation, *, profile='default', prior_training_ledger=None):
+    limits = profile_limits(profile)
+    ledger = {'schema': 'planproof-training-ledger-v1', 'paid_spend_eur': 0,
+              'training_device_seconds_max': limits['training'], 'development_device_seconds_max': 21600,
+              'reserved_final_device_seconds': 7200, 'attempts': [], **attestation}
+    if profile == 'repair40':
+        if prior_training_ledger is None:
+            raise ValueError('Repair profile requires the original failed training ledger')
+        ledger.update(execution_profile=profile, history=prior_history(prior_training_ledger),
+                      max_lifetime_attempts=4, max_attempts_per_task=2)
+    elif prior_training_ledger is not None:
+        raise ValueError('Historical ledger is only permitted for the explicit repair profile')
+    return ledger
 
 
 def training_arguments(python, task, data, model, wheels, admission, ledger, out):
@@ -120,24 +174,39 @@ def training_arguments(python, task, data, model, wheels, admission, ledger, out
             '--quota-ledger', ledger, '--out', out]
 
 
-def stage_timeout(elapsed_seconds):
+def stage_timeout(elapsed_seconds, *, profile='default'):
     """Shared whole-job time wins over an individual child's maximum allowance."""
     if type(elapsed_seconds) not in (int, float) or not math.isfinite(elapsed_seconds) or elapsed_seconds < 0:
         raise ValueError('Invalid elapsed serial-job accounting')
-    remaining = max(0, math.floor(SOFT_SECONDS - elapsed_seconds - FINALIZE_SECONDS))
-    return min(CHILD_SECONDS, remaining)
+    limits = profile_limits(profile)
+    remaining = max(0, math.floor(limits['soft'] - elapsed_seconds - FINALIZE_SECONDS))
+    return min(limits['child'], remaining)
 
 
-def retained_reservation(ledger_path, task, elapsed, status, proof_hash):
+def retained_reservation(ledger_path, task, elapsed, status, proof_hash, *, profile='default'):
     """Retain a launched stage even if failure happened before driver reservation."""
     if task not in TASKS or type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed < 0:
         raise ValueError('Invalid retained training-stage accounting')
     ledger = json.loads(Path(ledger_path).read_text(encoding='utf-8'))
+    limits = profile_limits(profile)
     if (ledger.get('schema') != 'planproof-training-ledger-v1' or ledger.get('paid_spend_eur') != 0
-            or ledger.get('training_device_seconds_max') != 7200 or ledger.get('development_device_seconds_max') != 21600
+            or ledger.get('training_device_seconds_max') != limits['training'] or ledger.get('development_device_seconds_max') != 21600
             or ledger.get('reserved_final_device_seconds') != 7200):
         raise RuntimeError('Training ledger changed outside the frozen budget')
+    if profile == 'repair40':
+        expected_history = prior_history(Path(ledger_path).parent / 'prior-training-ledger.json')
+        if (ledger.get('execution_profile') != profile or ledger.get('history') != expected_history
+                or ledger.get('max_lifetime_attempts') != 4 or ledger.get('max_attempts_per_task') != 2):
+            raise RuntimeError('Repair training history changed or dropped its failed reservations')
+        other = ledger.get('other_development_device_seconds')
+        if type(other) is not int or other < 0 or other + limits['historical'] + limits['training'] > 21600:
+            raise RuntimeError('Repair phase exceeds combined development accounting')
     attempts = ledger['attempts']
+    if (not isinstance(attempts, list) or any(not isinstance(item, dict)
+            or item.get('reserved_device_seconds') != limits['reservation'] or item.get('allocated_gpus') != 2
+            or type(item.get('elapsed_wall_seconds')) not in (int, float)
+            or not math.isfinite(item['elapsed_wall_seconds']) or item['elapsed_wall_seconds'] < 0 for item in attempts)):
+        raise RuntimeError('Training stage reservation accounting is invalid')
     matching = [row for row in attempts if row.get('task') == task]
     if len(matching) > 1:
         raise RuntimeError('A task was launched more than once')
@@ -146,26 +215,27 @@ def retained_reservation(ledger_path, task, elapsed, status, proof_hash):
             raise RuntimeError('Completed driver did not retain an admitted attempt')
         row = {'id': f'{task}-outer-{proof_hash[:16]}', 'task': task, 'binding_sha256': proof_hash,
                'binding_kind': 'CPU admission identity; driver failed before its own training admission',
-               'allocated_gpus': 2, 'reserved_device_seconds': 3600, 'elapsed_wall_seconds': elapsed,
+               'allocated_gpus': 2, 'reserved_device_seconds': limits['reservation'], 'elapsed_wall_seconds': elapsed,
                'status': status, 'attempts_retained_regardless_success': True,
                'driver_admission_completed': False}
         attempts.append(row)
     else:
         row = matching[0]
-        if row.get('reserved_device_seconds') != 3600 or row.get('allocated_gpus') != 2:
+        if row.get('reserved_device_seconds') != limits['reservation'] or row.get('allocated_gpus') != 2:
             raise RuntimeError('Driver reservation no longer matches the two-T4 stage cap')
         row['elapsed_wall_seconds'] = max(row.get('elapsed_wall_seconds', 0), elapsed)
         if status != 'completed' or row.get('status') == 'running':
             row['status'] = status
     row['observed_device_seconds'] = row['elapsed_wall_seconds'] * 2
     row['outer_command_status'] = status
-    if len(attempts) > 2 or len({item['task'] for item in attempts}) != len(attempts) or sum(item['reserved_device_seconds'] for item in attempts) > 7200:
+    if len(attempts) > 2 or any(item.get('task') not in TASKS for item in attempts) or len({item['task'] for item in attempts}) != len(attempts) or sum(item['reserved_device_seconds'] for item in attempts) > limits['training']:
         raise RuntimeError('Serial training exceeded the frozen attempt/allocation budget')
     dump(ledger_path, ledger)
     return dict(row)
 
 
-def child_environment():
+def child_environment(*, profile='default'):
+    validate_profile(profile)
     env = os.environ.copy()
     for key in list(env):
         if any(word in key.upper() for word in ('OPENAI_API', 'ANTHROPIC_API', 'GEMINI_API', 'NVIDIA_API', 'NEMOTRON_API')):
@@ -173,34 +243,55 @@ def child_environment():
     env.update(PYTHONPATH=str(ROOT), CUDA_VISIBLE_DEVICES='0', PIP_NO_INDEX='1', PIP_DISABLE_PIP_VERSION_CHECK='1',
                HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', HF_DATASETS_OFFLINE='1',
                HF_HUB_DISABLE_TELEMETRY='1', TOKENIZERS_PARALLELISM='false', WANDB_DISABLED='true', DO_NOT_TRACK='1')
+    env[PROFILE_ENV] = profile
     return env
 
 
-def train_both(out, *, other_development_device_seconds, quota_observed_at):
+def train_both(out, *, other_development_device_seconds, quota_observed_at,
+               execution_profile='default', prior_training_ledger=None):
     guard()
-    attestation = quota_attestation(quota_observed_at, other_development_device_seconds)
+    limits = validate_profile(execution_profile)
+    attestation = quota_attestation(quota_observed_at, other_development_device_seconds, profile=execution_profile)
+    ledger = initial_ledger(attestation, profile=execution_profile, prior_training_ledger=prior_training_ledger)
     out = private_output(out)
     started = time.monotonic()
     ledger_path = out / 'quota-ledger.json'
-    dump(ledger_path, initial_ledger(attestation))
+    if execution_profile == 'repair40':
+        # Copy the complete original bytes; re-serialization would break its pin.
+        (out / 'prior-training-ledger.json').write_bytes(Path(prior_training_ledger).read_bytes())
+        if prior_history(out / 'prior-training-ledger.json') != ledger['history']:
+            raise ValueError('Historical ledger changed during preservation')
+    dump(ledger_path, ledger)
     receipt = {'schema': 'planproof-training-serial-job-v1', 'status': 'preparing', 'tasks': {}, 'steps': {},
                'started_utc': datetime.now(timezone.utc).isoformat(), 'source_sha256': digest(__file__),
                'paid_spend_eur': 0, 'qualified': False, 'models_downloaded_on_gpu': False,
-               'retries_performed': 0, 'whole_job_soft_seconds': SOFT_SECONDS, 'whole_job_hard_seconds': HARD_SECONDS,
-               'setup_seconds_max': SETUP_SECONDS, 'child_seconds_max': CHILD_SECONDS,
+               'retries_performed': 0, 'execution_profile': execution_profile,
+               'whole_job_soft_seconds': limits['soft'], 'whole_job_hard_seconds': limits['hard'],
+               'setup_seconds_max': limits['setup'], 'child_seconds_max': limits['child'],
                'stages_share_whole_job_time_budget': True, 'finalize_seconds_reserved': FINALIZE_SECONDS,
-               'reserved_device_seconds_per_launched_stage': 3600, 'combined_training_device_seconds_max': 7200,
+               'reserved_device_seconds_per_launched_stage': limits['reservation'],
+               'combined_training_device_seconds_max': limits['training'],
+               'historical_training_reserved_device_seconds': limits['historical'],
+               'lifetime_training_reserved_device_seconds_max': limits['historical'] + limits['training'],
+               'nontraining_development_device_seconds': other_development_device_seconds,
+               'combined_development_reserved_device_seconds': other_development_device_seconds + limits['historical'] + limits['training'],
+               'nontraining_accounting_basis': 'Fresh explicit root quota attestation; excludes separately preserved historical training reservations',
                'setup_counts_inside_whole_job_time_budget': True,
                'quota': attestation, 'quota_ledger': ledger_path.name}
+    if execution_profile == 'repair40':
+        receipt.update(prior_training_ledger_sha256=ledger['history']['source_ledger_sha256'],
+                       prior_training_ledger_path=ledger['history']['source_ledger_path'],
+                       historical_attempts_retained=2, phase_attempts_max=2,
+                       lifetime_attempts_max=4, lifetime_attempts_per_task_max=2)
     previous_handler = signal.getsignal(signal.SIGALRM)
     setup = True
     def expired(*unused):
-        raise TimeoutError(f'Training setup exceeded {SETUP_SECONDS} seconds' if setup else 'Serial training reached its whole-job soft deadline')
+        raise TimeoutError(f'Training setup exceeded {limits["setup"]} seconds' if setup else 'Serial training reached its whole-job soft deadline')
     signal.signal(signal.SIGALRM, expired)
-    signal.alarm(SETUP_SECONDS)
+    signal.alarm(limits['setup'])
     try:
         data, wheels, models, admissions = discover_inputs()
-        receipt['inputs'] = verify_cpu_proofs(data, wheels, models, admissions)
+        receipt['inputs'] = verify_cpu_proofs(data, wheels, models, admissions, profile=execution_profile)
         devices = gpu_snapshot()
         if len(devices) != 2 or any('T4' not in device for device in devices):
             raise RuntimeError('The admitted allocation requires exactly two T4s; memory is not pooled')
@@ -208,9 +299,9 @@ def train_both(out, *, other_development_device_seconds, quota_observed_at):
         receipt['allocated_gpu_count'] = 2
         receipt['inputs']['wheelhouse'] = verify_wheelhouse(wheels)
         python = python311(out)
-        env = child_environment()
+        env = child_environment(profile=execution_profile)
         def setup_timeout(limit):
-            remaining = int(SETUP_SECONDS - (time.monotonic() - started))
+            remaining = int(limits['setup'] - (time.monotonic() - started))
             if remaining < 1:
                 raise TimeoutError('No setup budget remains')
             return min(limit, remaining)
@@ -224,16 +315,16 @@ def train_both(out, *, other_development_device_seconds, quota_observed_at):
         setup = False
         receipt['setup_elapsed_wall_seconds'] = time.monotonic() - started
         receipt['status'] = 'running_serial_stages'
-        signal.alarm(max(1, math.floor(SOFT_SECONDS - (time.monotonic() - started))))
+        signal.alarm(max(1, math.floor(limits['soft'] - (time.monotonic() - started))))
         dump(out / 'receipt.json', receipt)
         for task in TASKS:
-            allowance = stage_timeout(time.monotonic() - started)
+            allowance = stage_timeout(time.monotonic() - started, profile=execution_profile)
             if allowance < STAGE_MIN_SECONDS:
                 receipt['tasks'][task] = {'status': 'not_started_budget_exhausted', 'attempt_reserved': False}
                 continue
             row = {'status': 'running', 'command_timeout_seconds': allowance, 'attempts_launched': 1,
-                   'full_child_allowance_available': allowance == CHILD_SECONDS,
-                   'reserved_device_seconds': 3600,
+                   'full_child_allowance_available': allowance == limits['child'],
+                   'reserved_device_seconds': limits['reservation'],
                    'whole_job_elapsed_before_stage': time.monotonic() - started}
             receipt['tasks'][task] = row
             dump(out / 'receipt.json', receipt)
@@ -255,7 +346,7 @@ def train_both(out, *, other_development_device_seconds, quota_observed_at):
             finally:
                 row['elapsed_wall_seconds'] = time.monotonic() - stage_started
                 row['reservation'] = retained_reservation(ledger_path, task, row['elapsed_wall_seconds'], row['status'],
-                                                           receipt['inputs']['cpu_admissions'][task]['sha256'])
+                                                           receipt['inputs']['cpu_admissions'][task]['sha256'], profile=execution_profile)
                 dump(out / 'receipt.json', receipt)
         receipt['status'] = 'completed_both' if all(receipt['tasks'].get(task, {}).get('status') == 'completed' for task in TASKS) else 'completed_with_failed_or_skipped_stages'
         return receipt
@@ -267,7 +358,7 @@ def train_both(out, *, other_development_device_seconds, quota_observed_at):
         signal.signal(signal.SIGALRM, previous_handler)
         elapsed = time.monotonic() - started
         receipt.update(finished_utc=datetime.now(timezone.utc).isoformat(), elapsed_wall_seconds=elapsed,
-                       observed_allocated_device_seconds=elapsed * 2, hard_wall_limit_exceeded=elapsed > HARD_SECONDS)
+                       observed_allocated_device_seconds=elapsed * 2, hard_wall_limit_exceeded=elapsed > limits['hard'])
         if ledger_path.is_file():
             receipt['ledger_sha256'] = digest(ledger_path)
         dump(out / 'receipt.json', receipt)
@@ -279,13 +370,19 @@ def cli(argv=None):
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--other-development-device-seconds', type=int, required=True)
     parser.add_argument('--quota-observed-at', required=True)
-    return parser.parse_args(argv)
+    parser.add_argument('--execution-profile', choices=('default', 'repair40'), default='default')
+    parser.add_argument('--prior-training-ledger', type=Path)
+    args = parser.parse_args(argv)
+    if (args.execution_profile == 'repair40') != (args.prior_training_ledger is not None):
+        parser.error('--prior-training-ledger is required exclusively for --execution-profile=repair40')
+    return args
 
 
 def main(argv=None):
     args = cli(argv)
     receipt = train_both(args.out, other_development_device_seconds=args.other_development_device_seconds,
-                         quota_observed_at=args.quota_observed_at)
+                         quota_observed_at=args.quota_observed_at, execution_profile=args.execution_profile,
+                         prior_training_ledger=args.prior_training_ledger)
     if receipt['status'] != 'completed_both':
         raise SystemExit(2)
 
