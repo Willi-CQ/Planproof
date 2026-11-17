@@ -29,6 +29,7 @@ from native_text import extract_lines
 from vector_regions import extract_regions
 from planproof_feedback.images import MAX_SOURCE_PIXELS
 from scene_edits import SceneEdit
+from scene_verification import VerifyCalculation, CompareCalculations
 
 
 app = FastAPI(title="PlanProof MVP")
@@ -400,6 +401,43 @@ def correct_drawing_scene(document_id: str, edit: SceneEdit):
         raise HTTPException(409,'The scene changed; reload it before applying corrections.') from exc
     except ValueError as exc:
         raise HTTPException(422,'The correction contains invalid source geometry or references.') from exc
+
+
+def current_scene_for_verification(document_id):
+    from agent_profile import SCENE, active_profile
+    from scene_agent import stored_scene
+    if active_profile() != SCENE:
+        raise HTTPException(404, 'Scene profile is not enabled.')
+    _, page = get_page(document_id)
+    _, scene = stored_scene(page)
+    if scene is None:
+        raise HTTPException(404, 'Extract the drawing inventory before reviewing its calculation.')
+    if scene.source_sha256 != page.source_sha256:
+        raise HTTPException(409, 'The stored inventory belongs to another original source.')
+    return scene
+
+
+def execute_scene_review(document_id, request, operation):
+    from scene_store import RevisionConflict
+    scene = current_scene_for_verification(document_id)
+    try:
+        return operation(scene, request)
+    except RevisionConflict as exc:
+        raise HTTPException(409, 'The drawing inventory changed; ask again or reload before reviewing it.') from exc
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(422, 'This calculation cannot be replayed against the recorded source and evidence.') from exc
+
+
+@app.post('/api/v1/documents/{document_id}/scene/verify')
+def verify_drawing_calculation(document_id: str, request: VerifyCalculation):
+    from scene_verification import verify
+    return execute_scene_review(document_id, request, verify)
+
+
+@app.post('/api/v1/documents/{document_id}/scene/compare')
+def compare_drawing_calculations(document_id: str, request: CompareCalculations):
+    from scene_verification import compare
+    return execute_scene_review(document_id, request, compare)
 
 
 def run_door_count(
