@@ -207,3 +207,15 @@ def test_capsule_paths_cannot_pin_outside_source_files(tmp_path):
     (root/'capsule.json').write_text(json.dumps(receipt))
     with pytest.raises(ValueError,match='relative'):
         inspect_capsule(root)
+
+
+def test_busy_local_compiler_refuses_admission_instead_of_waiting_without_limit():
+    from scene_local_compiler import BluelineCompiler
+    class Busy:
+        def acquire(self,timeout):
+            assert timeout==30
+            return False
+    compiler=BluelineCompiler.__new__(BluelineCompiler)
+    compiler.lock=Busy()
+    with pytest.raises(TimeoutError,match='admission'):
+        compiler.plan('Count windows',facts(),'count')
