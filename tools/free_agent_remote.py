@@ -78,9 +78,29 @@ def python311(out):
     return target / "bin/python"
 
 
+def prepare_font(out):
+    policy = json.loads((POLICY / "font-resources.json").read_text())
+    resource = Path(out) / "render-font"
+    resource.mkdir(exist_ok=True)
+    hashes = {}
+    for item in policy["files"]:
+        with urllib.request.urlopen(item["url"], timeout=30) as response:
+            raw = response.read(item["bytes"] + 1)
+        blob = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw, usedforsecurity=False).hexdigest()
+        if len(raw) != item["bytes"] or blob != item["git_blob_sha1"]:
+            raise RuntimeError("Pinned public font/license identity mismatch")
+        destination = resource / item["name"]
+        destination.write_bytes(raw)
+        hashes[item["name"]] = digest(destination)
+    os.environ["PLANPROOF_FREE_FONT_PATH"] = str(resource / "DejaVuSans.ttf")
+    dump(resource / "receipt.json", {"publisher": policy["publisher"], "files": hashes})
+    return hashes
+
+
 def cpu_prepare(out, receipt):
     python = python311(out)
     (ROOT / ".artifacts").mkdir(exist_ok=True)
+    receipt["render_font"] = prepare_font(out)
     receipt["steps"]["app_dependencies"] = command(
         [python, "-m", "ensurepip"], out / "ensurepip.log")
     receipt["steps"]["dependencies"] = command(
@@ -157,15 +177,23 @@ def inference_prepare(out, receipt):
 
 def build_runtime(source, out):
     build = Path("/tmp/planproof-llama-build")
-    configure = command(["cmake", "-S", source, "-B", build, "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=75",
-                         "-DBUILD_SHARED_LIBS=OFF", "-DLLAMA_BUILD_TESTS=OFF", "-DLLAMA_BUILD_EXAMPLES=OFF",
-                         "-DLLAMA_BUILD_SERVER=ON", "-DCMAKE_BUILD_TYPE=Release"], out / "cmake.log", timeout=120)
+    configure_args = ["cmake", "-S", source, "-B", build, "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=75",
+                      "-DGGML_CUDA_NO_VMM=ON", "-DGGML_CUDA_NCCL=OFF",
+                      "-DBUILD_SHARED_LIBS=OFF", "-DLLAMA_BUILD_TESTS=OFF", "-DLLAMA_BUILD_EXAMPLES=OFF",
+                      "-DLLAMA_BUILD_SERVER=ON", "-DCMAKE_BUILD_TYPE=Release"]
+    # Runtime-only GPU images can omit the unversioned driver development link.
+    driver = next((Path(p) for p in ("/usr/lib/x86_64-linux-gnu/libcuda.so.1", "/usr/local/nvidia/lib64/libcuda.so.1",
+                                    "/usr/lib64/libcuda.so.1", "/usr/local/cuda/lib64/stubs/libcuda.so") if Path(p).is_file()), None)
+    if driver:
+        configure_args.append(f"-DCUDA_cuda_driver_LIBRARY={driver}")
+    configure = command(configure_args, out / "cmake.log", timeout=120)
     compile_receipt = command(["cmake", "--build", build, "--target", "llama-server", "-j", "4"], out / "build.log", timeout=600)
     runtime = out / "llama-runtime"
     runtime.mkdir(exist_ok=True)
     shutil.copy2(build / "bin/llama-server", runtime / "llama-server")
     return {"status": "built_not_gpu_smoked", "configure": configure, "compile": compile_receipt,
-            "server_sha256": digest(runtime / "llama-server")}
+            "cuda_driver_library": str(driver) if driver else None, "cuda_virtual_memory": False,
+            "nccl": False, "server_sha256": digest(runtime / "llama-server")}
 
 
 def main(argv=None):

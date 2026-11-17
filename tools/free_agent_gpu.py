@@ -14,7 +14,7 @@ import threading
 import time
 import urllib.request
 
-from tools.free_agent_remote import POLICY, build_runtime, command, digest, dump, remote_guard
+from tools.free_agent_remote import POLICY, build_runtime, digest, dump, prepare_font, remote_guard
 
 
 def mounted(relative):
@@ -132,7 +132,7 @@ def image_and_native_tool_smoke(family):
     for expected in ('PP7', 'PP9'):
         image = Image.new('RGB', (256, 128), 'white')
         draw = ImageDraw.Draw(image)
-        font = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', 56)
+        font = ImageFont.truetype(os.environ['PLANPROOF_FREE_FONT_PATH'], 56)
         draw.text((32, 28), expected, font=font, fill='black')
         buffer = BytesIO()
         image.save(buffer, format='PNG')
@@ -178,6 +178,7 @@ def preflight(out):
     process = log = None
     try:
         receipt['hardware'] = gpu_snapshot()
+        receipt['render_font'] = prepare_font(out)
         thread.start()
         cache = mounted('free-agent-results/gguf').parent
         binary = runtime_from_cache(cache, out, receipt)

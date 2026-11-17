@@ -1,0 +1,20 @@
+{
+  "schema": "planproof-public-render-font-v1",
+  "publisher": "matplotlib/matplotlib",
+  "source_tag": "v3.10.7",
+  "files": [
+    {
+      "name": "DejaVuSans.ttf",
+      "bytes": 756072,
+      "git_blob_sha1": "5267218852f631928716a8005d7bf4b492aaf83d",
+      "url": "https://raw.githubusercontent.com/matplotlib/matplotlib/v3.10.7/lib/matplotlib/mpl-data/fonts/ttf/DejaVuSans.ttf"
+    },
+    {
+      "name": "LICENSE_DEJAVU",
+      "bytes": 4816,
+      "git_blob_sha1": "254e2cc42a6d0135cccf2047768b9e44f25e666f",
+      "url": "https://raw.githubusercontent.com/matplotlib/matplotlib/v3.10.7/lib/matplotlib/mpl-data/fonts/ttf/LICENSE_DEJAVU"
+    }
+  ],
+  "scope": "Owned synthetic render resource, not a model or training drawing; preserve font license and actual SHA256 in receipt"
+}
