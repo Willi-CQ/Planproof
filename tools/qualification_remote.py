@@ -5,6 +5,7 @@ the separate human-reviewed seal workflow and is intentionally absent here.
 """
 import argparse
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import importlib.util
@@ -19,6 +20,7 @@ import sys
 import tempfile
 import time
 import traceback
+import urllib.request
 import zipfile
 
 
@@ -151,6 +153,46 @@ def family(row):
     return 'text' if row.get('type') in ('text', 'string') else None
 
 
+@contextmanager
+def preview_archive(helper, receipt):
+    """Materialize only the already inventoried small public preview, not full data.
+
+    Thousands of one-MiB HTTPS range round trips exceeded the first job cap.
+    A bounded sequential transfer to worker scratch avoids repeated remote reads.
+    """
+    limit=600*1024*1024
+    expected_url='https://fwjydgxpttajiqpfmqtj.supabase.co/storage/v1/object/public/stoa-junction-2026/junction-dataset-preview.zip'
+    if helper.PREVIEW!=expected_url:
+        raise ValueError('Only the reviewed public preview URL is allowed')
+    with urllib.request.urlopen(urllib.request.Request(expected_url,method='HEAD'),timeout=30) as response:
+        size=int(response.headers['Content-Length'])
+    if not 0<size<=limit:
+        raise ValueError('Preview exceeds approved small-archive resource bound')
+    print(json.dumps({'phase':'bounded_preview_download','expected_bytes':size,'maximum_bytes':limit}),flush=True)
+    with tempfile.TemporaryDirectory(prefix='planproof-public-preview-') as directory:
+        target=Path(directory)/'preview.zip'
+        transferred=0
+        started=time.monotonic()
+        hasher=hashlib.sha256()
+        with urllib.request.urlopen(expected_url,timeout=60) as response,target.open('wb') as stream:
+            while True:
+                block=response.read(1024*1024)
+                if not block:
+                    break
+                transferred+=len(block)
+                if transferred>size or transferred>limit or time.monotonic()-started>600:
+                    raise ValueError('Preview transfer exceeded its declared resource bound')
+                hasher.update(block)
+                stream.write(block)
+        if transferred!=size:
+            raise ValueError('Preview transfer did not match advertised bytes')
+        receipt['preview_archive']={'url':expected_url,'bytes':transferred,'sha256':hasher.hexdigest(),
+                                    'download_seconds':time.monotonic()-started,'retained_raw_archive':False}
+        print(json.dumps({'phase':'public_preview_materialized',**receipt['preview_archive']}),flush=True)
+        with zipfile.ZipFile(target) as archive:
+            yield archive
+
+
 def data_packet(source, out, receipt):
     # Only public metadata/source fetches. No candidate answers or final keys.
     helpers = mounted('remote-harness/peer_remote_reproduce.py')
@@ -169,7 +211,7 @@ def data_packet(source, out, receipt):
     notices = []
     # The preview is deliberately development material. Final source draft gets
     # explicit unknown-training status until its independent rights/freshness audit.
-    with zipfile.ZipFile(helper.RemoteZip(helper.PREVIEW)) as archive:
+    with preview_archive(helper,receipt) as archive:
         members = {info.filename.split('/', 1)[1]: info for info in archive.infolist() if '/' in info.filename and not info.is_dir()}
         for name in members:
             if PurePosixPath(name).name.lower() in ('license.md', 'license.txt', 'license'):
