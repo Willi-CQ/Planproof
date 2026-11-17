@@ -10,6 +10,26 @@ from shapely.geometry import LineString, Polygon
 from shapely.ops import polygonize, unary_union
 
 
+BOUNDARY_LIMITS = {'paths': 20000, 'segments': 12000, 'faces': 1000, 'candidates': 1000}
+
+
+class BoundaryBudgetExceeded(ValueError):
+    """An intentional bounded-reader refusal, not an unknown geometry failure."""
+    def __init__(self, resource, observed):
+        if resource not in BOUNDARY_LIMITS or type(observed) is not int or observed <= BOUNDARY_LIMITS[resource]:
+            raise ValueError('Invalid native boundary budget diagnostic')
+        self.resource = resource
+        self.observed = observed
+        self.limit = BOUNDARY_LIMITS[resource]
+        self.reason_code = 'native_boundary_' + resource + '_budget_exceeded'
+        super().__init__(self.reason_code)
+
+    def diagnostic(self):
+        return {'schema': 'planproof-native-boundary-diagnostic-v1', 'status': 'unavailable',
+                'reason_code': self.reason_code, 'resource': self.resource,
+                'observed': self.observed, 'limit': self.limit}
+
+
 def transform(page, pdf):
     return pdf.rotation_matrix * pymupdf.Matrix(page.width / pdf.rect.width,
                                                 page.height / pdf.rect.height)
@@ -83,8 +103,8 @@ def boundary_regions(page):
         pdf = doc[page.page_index]
         matrix = transform(page, pdf)
         paths = pdf.get_drawings()
-        if len(paths) > 20000:
-            raise ValueError('PDF boundary audit exceeds path budget')
+        if len(paths) > BOUNDARY_LIMITS['paths']:
+            raise BoundaryBudgetExceeded('paths', len(paths))
         shapes, segments = [], []
         for path in paths:
             opacity = path.get('fill_opacity') if 'f' in path.get('type', '') else path.get('stroke_opacity')
@@ -109,12 +129,12 @@ def boundary_regions(page):
                     first, last = item[1] * matrix, item[2] * matrix
                     if first != last and all(0 <= p.x <= page.width and 0 <= p.y <= page.height for p in (first, last)):
                         segments.append(LineString([(first.x, first.y), (last.x, last.y)]))
-        if len(segments) > 12000:
-            raise ValueError('PDF boundary audit exceeds segment budget')
+        if len(segments) > BOUNDARY_LIMITS['segments']:
+            raise BoundaryBudgetExceeded('segments', len(segments))
         if segments:
             faces = list(polygonize(unary_union(segments)))
-            if len(faces) > 1000:
-                raise ValueError('PDF boundary audit exceeds face budget')
+            if len(faces) > BOUNDARY_LIMITS['faces']:
+                raise BoundaryBudgetExceeded('faces', len(faces))
             for shape in faces:
                 if not shape.interiors and shape.is_valid and 16 < shape.area < page.width * page.height * .98:
                     shapes.append((shape, 'closed face from explicit PDF line segments'))

@@ -1,12 +1,14 @@
 """Source-bound room and apartment proposals from explicit PDF enclosures."""
+import json
 import re
 import unicodedata
 
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import split
+from shapely.errors import ShapelyError
 
 from scene_contracts import Coverage, Fact, object_id
-from scene_geometry import boundary_regions
+from scene_geometry import BOUNDARY_LIMITS, BoundaryBudgetExceeded, boundary_regions
 from scene_native import dimension_lines
 
 ROOM_NUMBER = re.compile(r'^(?:(?:room|raum|huone|tila|pi[eè]ce)\s+)?([a-z]?\d+[.]\d+[a-z]?|\d+[a-z])$', re.I)
@@ -32,8 +34,12 @@ def _regions(page, scene):
     candidates = list(getattr(page, 'vector_regions', ()))
     try:
         candidates.extend(boundary_regions(page))
-    except (RuntimeError, ValueError, TypeError, OverflowError) as exc:
-        scene.warnings.append('Native boundary extraction incomplete: ' + type(exc).__name__)
+    except BoundaryBudgetExceeded as exc:
+        scene.warnings.append('Native boundary extraction unavailable: ' + json.dumps(exc.diagnostic(), sort_keys=True))
+    except (RuntimeError, ValueError, TypeError, OverflowError, ShapelyError) as exc:
+        diagnostic = {'schema': 'planproof-native-boundary-diagnostic-v1', 'status': 'unavailable',
+                      'reason_code': 'native_boundary_geometry_error', 'error_type': type(exc).__name__}
+        scene.warnings.append('Native boundary extraction unavailable: ' + json.dumps(diagnostic, sort_keys=True))
     result, seen = [], set()
     for region in candidates:
         polygon = [[x * page.width / 1000, y * page.height / 1000] for x, y in region['polygon']]
@@ -47,8 +53,9 @@ def _regions(page, scene):
             continue
         seen.add(key)
         result.append((shape, region.get('boundary_basis', 'Explicit filled PDF polygon')))
-    if len(result) > 1000:
-        scene.warnings.append('Native boundary candidate budget exceeded; no room inventory asserted')
+    if len(result) > BOUNDARY_LIMITS['candidates']:
+        diagnostic = BoundaryBudgetExceeded('candidates', len(result)).diagnostic()
+        scene.warnings.append('Native boundary extraction unavailable: ' + json.dumps(diagnostic, sort_keys=True))
         return []
     return result
 

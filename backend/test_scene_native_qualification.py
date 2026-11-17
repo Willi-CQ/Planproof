@@ -10,7 +10,7 @@ import pytest
 
 from app import Page
 from scene_contracts import DrawingScene, Fact
-from scene_geometry import boundary_regions
+from scene_geometry import BOUNDARY_LIMITS, BoundaryBudgetExceeded, boundary_regions
 from scene_native_rooms import assign_membership
 from scene_ocr import read as read_ocr, recipe as ocr_recipe
 from scene_query import MissingEvidence, QueryPlan, execute
@@ -338,3 +338,72 @@ def test_native_cache_recipe_includes_ocr_and_boundary_implementation(monkeypatc
     assert original['reader'] == 'scene-readers-2' and original['ocr'] == {'enabled': False}
     monkeypatch.setenv('PLANPROOF_SCENE_OCR_CAPSULE', '/missing/explicit-capsule')
     assert recipe() != original
+
+
+@pytest.mark.parametrize('resource', ['paths', 'segments', 'faces'])
+def test_native_boundary_budget_refusal_identifies_fixed_limit_and_observed_count(resource, monkeypatch):
+    import scene_geometry
+    from shapely.geometry import Polygon
+    observed = BOUNDARY_LIMITS[resource] + 1
+    path = {'type': 's', 'stroke_opacity': 1, 'closePath': False,
+            'items': [('l', pymupdf.Point(1, 1), pymupdf.Point(99, 1))]}
+    paths = [path] * observed if resource == 'paths' else [path]
+    if resource == 'segments':
+        paths = [{**path, 'items': path['items'] * observed}]
+    if resource == 'faces':
+        shape = Polygon([[1, 1], [99, 1], [99, 99], [1, 99]])
+        monkeypatch.setattr(scene_geometry, 'polygonize', lambda *unused: [shape] * observed)
+    pdf = SimpleNamespace(rect=pymupdf.Rect(0, 0, 100, 100), rotation_matrix=pymupdf.Matrix(1, 1),
+                          get_drawings=lambda: paths)
+    class Document:
+        def __enter__(self):
+            return self
+        def __exit__(self, *unused):
+            return False
+        def __getitem__(self, index):
+            return pdf
+    monkeypatch.setattr(scene_geometry.pymupdf, 'open', lambda *args, **kwargs: Document())
+    page = SimpleNamespace(pdf_bytes=b'Synthetic boundary budget fixture', page_index=0, width=100, height=100)
+    with pytest.raises(BoundaryBudgetExceeded) as raised:
+        boundary_regions(page)
+    diagnostic = raised.value.diagnostic()
+    assert diagnostic['resource'] == resource and diagnostic['observed'] == observed
+    assert diagnostic['limit'] == BOUNDARY_LIMITS[resource]
+    assert diagnostic['reason_code'] == 'native_boundary_' + resource + '_budget_exceeded'
+
+
+def test_boundary_budget_warning_is_structured_and_does_not_invent_room_coverage(monkeypatch):
+    def unavailable(*unused):
+        raise BoundaryBudgetExceeded('segments', BOUNDARY_LIMITS['segments'] + 5)
+    monkeypatch.setattr('scene_native_rooms.boundary_regions', unavailable)
+    result = build_scene(image_page(), 0, recipe())
+    diagnostic = json.loads(next(warning.split(': ', 1)[1] for warning in result.warnings
+                                 if warning.startswith('Native boundary extraction unavailable: ')))
+    assert diagnostic['reason_code'] == 'native_boundary_segments_budget_exceeded'
+    assert diagnostic['observed'] == 12005 and diagnostic['limit'] == 12000
+    assert not any(coverage.category == 'room' and coverage.status == 'searched' for coverage in result.coverage)
+
+
+def test_combined_boundary_candidate_budget_is_sanitized_with_original_limit():
+    regions = []
+    for index in range(BOUNDARY_LIMITS['candidates'] + 1):
+        x, y = (index % 32) * 30, (index // 32) * 30
+        regions.append({'polygon': [[x, y], [x + 10, y], [x + 10, y + 10], [x, y + 10]]})
+    page = SimpleNamespace(**{**image_page().__dict__, 'vector_regions': tuple(regions)})
+    result = build_scene(page, 0, recipe())
+    warning = next(warning for warning in result.warnings if warning.startswith('Native boundary extraction unavailable: '))
+    diagnostic = json.loads(warning.split(': ', 1)[1])
+    assert diagnostic['reason_code'] == 'native_boundary_candidates_budget_exceeded'
+    assert diagnostic['observed'] == 1001 and diagnostic['limit'] == 1000
+    assert not any(fact.category == 'room' for fact in result.objects)
+
+
+def test_unknown_boundary_geometry_error_does_not_echo_source_text(monkeypatch):
+    def invalid(*unused):
+        raise ValueError('Synthetic secret source text must never enter a diagnostic')
+    monkeypatch.setattr('scene_native_rooms.boundary_regions', invalid)
+    result = build_scene(image_page(), 0, recipe())
+    warning = next(warning for warning in result.warnings if warning.startswith('Native boundary extraction unavailable: '))
+    diagnostic = json.loads(warning.split(': ', 1)[1])
+    assert diagnostic['reason_code'] == 'native_boundary_geometry_error' and diagnostic['error_type'] == 'ValueError'
+    assert 'secret' not in warning and 'observed' not in diagnostic
