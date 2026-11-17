@@ -11,8 +11,11 @@ import unicodedata
 from scene_query import MissingEvidence,QueryPlan
 
 
-def normalize(text):
-    return ' '.join(unicodedata.normalize('NFKC',str(text)).casefold().replace('’',"'").split()).strip(' ?!.')
+def normalize(text,preserve_quotes=False):
+    text=unicodedata.normalize('NFKC',str(text)).casefold()
+    if not preserve_quotes:
+        text=text.replace('’',"'")
+    return ' '.join(text.split()).strip(' ?!.')
 
 
 ALIASES={
@@ -43,7 +46,7 @@ SAFE_TAIL=re.compile(r'^(?:(?:are|is|there|shown|drawn|visible|depicted|on|in|th
 
 
 def scope_id(scene,kind,identifier):
-    identifier=normalize(identifier).strip('"\'«»')
+    identifier=normalize(identifier)
     candidates=[]
     for obj in scene.objects:
         if obj.category!=kind:
@@ -56,16 +59,28 @@ def scope_id(scene,kind,identifier):
 
 
 def remove_scope(body,scene):
-    pattern=r'\b(?:in|inside|within|dans|im|in der)\s+(?:the\s+)?(apartment|wohnung|appartement|room|raum|pièce|huone)\s+([a-z]?\d+(?:\.\d+)?|["\'][^"\']+["\'])'
-    matches=list(re.finditer(pattern,body))
+    pattern=r'\b(?:in|inside|within|dans|im|in der)\s+(?:the\s+)?(apartment|wohnung|appartement|room|raum|pièce|huone)\s+'
+    masked=mask_literals(body)
+    if masked is None:
+        return body,None,False
+    matches=[match for match in re.finditer(pattern,body) if masked[match.start()]!=' ']
     if not matches:
         return body,None,True
     if len(matches)!=1:
         return body,None,False
     found=matches[0]
     category='apartment' if found[1] in ('apartment','wohnung','appartement') else 'room'
-    identifier=scope_id(scene,category,found[2])
-    return body[:found.start()]+body[found.end():],identifier,identifier is not None
+    remaining=body[found.end():]
+    quoted=quoted_label(remaining)
+    if quoted is not None:
+        literal,tail=quoted
+    else:
+        numeric=re.match(r'[a-z]?\d+(?:\.\d+)?(?![\w.])',remaining)
+        if numeric is None:
+            return body,None,False
+        literal,tail=numeric[0],remaining[numeric.end():]
+    identifier=scope_id(scene,category,literal)
+    return body[:found.start()]+' '+tail,identifier,identifier is not None
 
 
 def benign_parenthetical(content,category):
@@ -80,8 +95,106 @@ def benign_parenthetical(content,category):
     return content in definitions.get(category,set())
 
 
+def quoted_label(text,with_end=False):
+    """Consume one bounded literal, retaining internal apostrophes and spelling.
+
+    Apostrophes between letters/digits belong to the label. Other quote marks
+    must close the opener's matching bookend; nested/mixed quoting is refused.
+    The unconsumed suffix remains subject to the complete question grammar.
+    """
+    pairs={'\"':'\"',"'":"'",'“':'”','‘':'’','«':'»','„':'“','‚':'‘'}
+    if not text or text[0] not in pairs:
+        return None
+    closing=pairs[text[0]]
+    quotes=set(pairs)|set(pairs.values())
+    for index,char in enumerate(text[1:260],1):
+        apostrophe=char in ("'",'’') and text[index-1].isalnum() and index+1<len(text) and text[index+1].isalnum()
+        if apostrophe:
+            continue
+        if char==closing:
+            label=text[1:index].strip()
+            if not label or len(label)>256 or any(ord(c)<32 for c in label):
+                return None
+            result=(label,text[index+1:].strip())
+            return (*result,index+1) if with_end else result
+        if char in quotes or ord(char)<32:
+            return None
+    return None
+
+
+def mask_literals(text):
+    """Hide literal contents from scope/exclusion keywords, preserving offsets."""
+    masked=list(text)
+    index=0
+    while index<len(text):
+        char=text[index]
+        internal=char in ("'",'’') and index>0 and text[index-1].isalnum() and index+1<len(text) and text[index+1].isalnum()
+        if char in ('"',"'",'“','‘','«','„','‚') and not internal:
+            quoted=quoted_label(text[index:],with_end=True)
+            if quoted is None:
+                return None
+            end=index+quoted[2]
+            masked[index:end]=' '*(end-index)
+            index=end
+        else:
+            index+=1
+    return ''.join(masked)
+
+
+def parenthetical_label(text):
+    text=text.strip()
+    quoted=quoted_label(text)
+    if quoted is not None:
+        return quoted[0] if not quoted[1] else None
+    if not text or len(text)>256 or any(ord(char)<32 for char in text):
+        return None
+    for index,char in enumerate(text):
+        internal=char in ("'",'’') and index>0 and text[index-1].isalnum() and index+1<len(text) and text[index+1].isalnum()
+        if char in ('"',"'",'“','”','‘','’','«','»','„','‚') and not internal:
+            return None
+    return text
+
+
+def literal_room_count(question,unit=None):
+    """A literal room-label predicate; never a synonym for a fixture class."""
+    if unit not in (None,'count','items'):
+        return None
+    # Preserve source spelling, accents and apostrophes inside the quoted value.
+    text=str(question).strip().rstrip(' ?!.')
+    forms=(
+        (r'(?:how many|count(?: all| the)?|number of) rooms? '
+         r'(?:labelled|labeled|named|called|with the (?:label|designation))\s+',
+         r'(?:(?:are|is) (?:there|shown|drawn|visible|depicted))?'
+         r'(?: ?(?:on|in) (?:this|the) (?:floor(?: plan)?|floorplan|drawing|page|plan))?'),
+        (r'(?:wie viele|zähle(?: alle)?) (?:räume|zimmer) '
+         r'(?:mit der (?:bezeichnung|beschriftung)|beschriftet(?: mit)?|namens)\s+',
+         r'(?:(?:gibt es|sind) ?)?(?:(?:in|auf) diesem (?:geschoss|grundriss))?'
+         r'(?: (?:dargestellt|eingezeichnet|gezeichnet))?'),
+        (r'combien de pièces (?:portant (?:la désignation|le nom)|nommées?|appelées?)\s+',
+         r'(?:y a-t-il ?)?(?:(?:sur ce plan|à cet étage))?'
+         r'(?: (?:dessinées|représentées))?'),
+    )
+    for prefix,tail in forms:
+        found=re.match(prefix,text,re.I)
+        if not found:
+            continue
+        quoted=quoted_label(text[found.end():])
+        if quoted is None:
+            return None
+        label,suffix=quoted
+        if not re.fullmatch(tail,' '.join(suffix.split()),re.I):
+            return None
+        return QueryPlan.model_validate({'queries':{'q0':{'operation':'count',
+            'selection':{'category':'room','label':label}}},'unit':'count',
+            'interpretation':'rule:literal-room-label'})
+    return None
+
+
 def count_plan(question,scene,unit=None):
-    text=normalize(question)
+    literal=literal_room_count(question,unit)
+    if literal is not None:
+        return literal
+    text=normalize(question,preserve_quotes=True)
     prefix=COUNT_START.match(text)
     if not prefix or unit not in (None,'count','items','doors','windows'):
         return None
@@ -96,11 +209,14 @@ def count_plan(question,scene,unit=None):
             b=next(iter(second.queries.values())).selection
             return QueryPlan.model_validate({'queries':{'q':{'operation':'compare','selection':a.model_dump(),'other':b.model_dump()}},'unit':'count','interpretation':'rule:count-comparison'})
         return None
-    parts=EXCLUSION.split(body)
-    if len(parts)>2:
+    masked=mask_literals(body)
+    if masked is None:
         return None
-    body=parts[0]
-    excluded=parts[1].strip() if len(parts)==2 else None
+    exclusions=list(EXCLUSION.finditer(masked))
+    if len(exclusions)>1:
+        return None
+    excluded=body[exclusions[0].end():].strip() if exclusions else None
+    body=body[:exclusions[0].start()] if exclusions else body
     body,within,resolved=remove_scope(body,scene)
     if not resolved:
         return None
@@ -113,14 +229,6 @@ def count_plan(question,scene,unit=None):
         if not benign_parenthetical(parenthesis[1],category):
             return None
         body=body[:parenthesis.start()]+body[parenthesis.end():]
-    # A room label is a literal source constraint, not a classifier synonym.
-    label=None
-    labelled=re.search(r'\b(?:labelled|labeled|named|called|beschriftet|nommées?|appelées?)\s+["\']([^"\']+)["\']',body)
-    if labelled:
-        if category!='room':
-            return None
-        label=labelled[1]
-        body=body[:labelled.start()]+body[labelled.end():]
     matches=list(NOUN.finditer(body))
     # Two recognized nouns are a union only when explicitly coordinated. The
     # preposition in "doors in the kitchen" cannot become door+kitchen counts.
@@ -132,7 +240,7 @@ def count_plan(question,scene,unit=None):
     remainder=NOUN.sub(' ',body)
     # Only explicit conjunctions and harmless rendering words may remain.
     remainder=re.sub(r'\b(?:and|or|und|oder|ja|tai|et|ou)\b|[,&/]',' ',remainder)
-    if not SAFE_TAIL.fullmatch(' '.join(remainder.split())):
+    if not SAFE_TAIL.fullmatch(normalize(remainder)):
         return None
     exclusion_scopes=[]
     if excluded:
@@ -150,8 +258,6 @@ def count_plan(question,scene,unit=None):
         selection={'category':target}
         if within:
             selection['within']=within
-        if label:
-            selection['label']=label
         if exclusion_scopes:
             selection['exclude_within']=exclusion_scopes
         queries[f'q{index}']={'operation':'count','selection':selection}
@@ -241,32 +347,35 @@ def region_text_plan(question,scene,unit=None):
 def source_value_plan(question,scene,unit=None):
     if 'page region' in normalize(question):
         return region_text_plan(question,scene,unit)
-    text=normalize(question)
+    text=str(question).strip().rstrip(' ?!.')
     number=r'([a-z]?\d+(?:\.\d+)?[a-z]?)'
-    label=r'(?:\s*\([«"\']?([^()«»"\']+)[»"\']?\))?'
+    label=r'(?:\s*\(([^()]*)\))?'
     patterns=[
-        (r'(?:what is the |give the )?(?:net |printed |floor )?area of (?:room|raum) '+number+label+r'(?: (?:in|into) (m2|ft2))?','m2'),
-        (r'wie (?:gross|groß) ist die (?:nettofläche|nettoflaeche|fläche|flaeche) (?:von|des) (?:raum(?:s)?|zimmer(?:s)?) '+number+label+r'(?: in (m2|ft2))?','m2'),
-        (r'quelle est la (?:surface|superficie)(?: nette)? de la (?:pièce|piece) '+number+label+r'(?: en (m2|ft2))?','m2'),
-        (r'mikä on huoneen '+number+label+r' (?:pinta-ala|ala)(?: (m2|ft2))?','m2'),
+        (r'(?:what is the |give the )?(?:net |printed |floor )?area of (?:room|raum) '+number+label+r'(?: (?:in|into) (m[2²]|ft[2²]))?','m2'),
+        (r'wie (?:gross|groß) ist die (?:nettofläche|nettoflaeche|fläche|flaeche) (?:von|des) (?:raum(?:s)?|zimmer(?:s)?) '+number+label+r'(?: in (m[2²]|ft[2²]))?','m2'),
+        (r'quelle est la (?:surface|superficie)(?: nette)? de la (?:pièce|piece) '+number+label+r'(?: en (m[2²]|ft[2²]))?','m2'),
+        (r'mikä on huoneen '+number+label+r' (?:pinta-ala|ala)(?: (m[2²]|ft[2²]))?','m2'),
         (r'(?:what is the |give the )?(?:printed )?length of (?:room|raum) '+number+label+r'(?: (?:in|into) (m|ft))?','m'),
     ]
     for pattern,quantity in patterns:
-        match=re.fullmatch(pattern,text)
+        match=re.fullmatch(pattern,text,re.I)
         if not match:
             continue
-        output=match[3] or normalize(unit or quantity)
+        output=normalize(match[3] or unit or quantity)
         if output not in ({'m2','ft2'} if quantity=='m2' else {'m','ft'}):
             return None
         selection={'category':'room','number':match[1]}
-        if match[2]:
-            selection['label']=match[2].strip()
+        if match[2] is not None:
+            literal=parenthetical_label(match[2])
+            if literal is None:
+                return None
+            selection['label']=literal
         return QueryPlan.model_validate({'queries':{'q':{'operation':'sum','selection':selection,'quantity':quantity}},
                                          'unit':output,'interpretation':'rule:source-quantity'})
-    printed=re.fullmatch(r'(?:what is the (?:printed )?|give the )(name|label|number) of room '+number,text)
+    printed=re.fullmatch(r'(?:what is the (?:printed )?|give the )(name|label|number) of room '+number,text,re.I)
     if printed and unit in (None,'text'):
         return QueryPlan.model_validate({'queries':{'q':{'operation':'select','selection':{'category':'room','number':printed[2]},
-                                                        'text_field':'number' if printed[1]=='number' else 'label'}},
+                                                        'text_field':'number' if printed[1].casefold()=='number' else 'label'}},
                                          'unit':'text','interpretation':'rule:printed-room-field'})
     return None
 

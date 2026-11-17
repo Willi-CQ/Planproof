@@ -20,6 +20,18 @@ from planproof_feedback.offline import offline_enabled, require_online
 _stores, _lock = {}, threading.Lock()
 
 
+def execution_refusal(exc):
+    """Fixed diagnostic codes; exception details can contain source identifiers."""
+    message=str(exc)
+    if message.startswith('This class has not been completely searched:'):
+        return {'outcome':'missing_coverage','reason_code':'class_search_incomplete'}
+    if message=='The second comparison set is not covered':
+        return {'outcome':'missing_coverage','reason_code':'comparison_search_incomplete'}
+    if message=='Requested relationship has not been established':
+        return {'outcome':'missing_coverage','reason_code':'relationship_search_incomplete'}
+    return {'outcome':'missing_evidence','reason_code':'source_evidence_incomplete'}
+
+
 def store_at(root):
     with _lock:
         if str(root) not in _stores:
@@ -127,7 +139,9 @@ def answer_scene(page, request, *, observer=None, store=None, detector=None, com
 
     result = {'status':'unavailable','answer':None,'canonical_citations':[], 'agent_profile':'scene-v1', 'request_id': request_id,
               'stage':'drawing_scene_query', 'mode':request.mode, 'nemotron_calls':0, 'algorithm_used':False,
-              'compiler_origin':'unresolved','local_compiler_calls':0}
+              'compiler_origin':'unresolved','local_compiler_calls':0,
+              'compiler_diagnostics':{'outcome':'not_attempted','reason_code':'no_local_compiler_attempt','attempts':0,'invalid_completions':0},
+              'execution_diagnostics':{'outcome':'not_started','reason_code':'no_accepted_plan'}}
     if offline_enabled():
         result['offline']=True
     scene, plan, computation = None, None, None
@@ -162,12 +176,15 @@ def answer_scene(page, request, *, observer=None, store=None, detector=None, com
             try:
                 from scene_local_compiler import local_plan
                 result['local_compiler_calls']+=1
-                plan=local_plan(local_capsule,request.question,scene,request.unit)
+                plan=local_plan(local_capsule,request.question,scene,request.unit,diagnostics=result['compiler_diagnostics'])
                 if plan is not None:
                     result['compiler_origin']='local_model'
                     result['compiler_capsule_sha256']=digest(Path(local_capsule)/'capsule.json')
-            except (ImportError,OSError,ValueError,RuntimeError):
-                emit('Local question compiler unavailable; using configured fallback')
+            except (ImportError,OSError,ValueError,RuntimeError,TimeoutError) as exc:
+                if result['compiler_diagnostics']['outcome'] in ('pending','not_attempted'):
+                    result['compiler_diagnostics'].update(outcome='timeout' if isinstance(exc,TimeoutError) else 'unavailable',
+                                                          reason_code='compiler_deadline' if isinstance(exc,TimeoutError) else 'compiler_unavailable')
+            emit('Local question compiler completed',compiler_diagnostics=result['compiler_diagnostics'].copy())
         if plan is None:
             if offline_enabled():
                 raise MissingEvidence('The offline interpreter could not resolve every requested target, scope, exclusion and unit. No whole-page substitute was used.')
@@ -180,12 +197,22 @@ def answer_scene(page, request, *, observer=None, store=None, detector=None, com
             raise MissingEvidence('This question cannot be expressed using the recorded drawing facts')
         if offline_enabled():
             from scene_intent import guard_plan
-            plan=guard_plan(request.question,scene,plan,request.unit)
+            from scene_local_compiler import semantic_reason
+            try:
+                plan=guard_plan(request.question,scene,plan,request.unit)
+            except MissingEvidence as exc:
+                result['execution_diagnostics']=execution_refusal(exc)
+                raise
+            except ValueError as exc:
+                result['execution_diagnostics']={'outcome':'semantic_guard_failure','reason_code':semantic_reason(exc)}
+                raise
         emit('Interpreted the question into a typed query',compiler_origin=result['compiler_origin'])
         assumptions,assumption_units=explicit_assumptions(request.question)
+        result['execution_diagnostics']={'outcome':'started','reason_code':'source_query_started'}
         try:
             computation = execute(scene,plan,assumptions,assumption_units)
-        except MissingEvidence:
+        except MissingEvidence as exc:
+            result['execution_diagnostics']=execution_refusal(exc)
             # One class, one refinement round. No scalar visual answer is accepted.
             classes = {q.selection.category for q in plan.queries.values()}
             if len(classes) != 1 or not request.allow_gemini or offline_enabled():
@@ -202,6 +229,7 @@ def answer_scene(page, request, *, observer=None, store=None, detector=None, com
                 result['nemotron_calls'] = inspector.calls
             computation = execute(scene,plan,assumptions,assumption_units)
             result['scene']['revision'] = scene.revision
+        result['execution_diagnostics']={'outcome':'completed','reason_code':'source_query_completed'}
         by_id = {o.id:o for o in scene.objects}
         store.save_plan(plan_key(scene,request),plan)
         objects = [by_id[i] for i in computation['object_ids']]
@@ -215,12 +243,17 @@ def answer_scene(page, request, *, observer=None, store=None, detector=None, com
         emit('Calculated answer and citations from the same scene revision')
     except (ValueError, OSError, ImportError, PermissionError, TimeoutError, OverflowError, BudgetExceeded) as exc:
         # Provider-specific exceptions are sanitized at the outer boundary below.
+        if result['execution_diagnostics']['outcome']=='started':
+            result['execution_diagnostics']={'outcome':'timeout' if isinstance(exc,TimeoutError) else 'execution_failure',
+                                             'reason_code':'source_query_deadline' if isinstance(exc,TimeoutError) else 'source_query_failed'}
         reason = str(exc) if isinstance(exc,(MissingEvidence,BudgetExceeded)) else type(exc).__name__
         result.update(answer={'status':'abstain','answer':None,'unit':request.unit,'explanation':'A complete source-backed answer could not be established.',
                               'citations':[], 'coverage':'Incomplete processing is not evidence of absence.', 'uncertainties':[reason]}, stop_reason=type(exc).__name__)
         emit('Evidence remains incomplete; no numerical answer was issued')
     except Exception as exc:
         # Remote response bodies can contain secrets or drawing data. Never echo.
+        if result['execution_diagnostics']['outcome']=='started':
+            result['execution_diagnostics']={'outcome':'execution_failure','reason_code':'source_query_failed'}
         result.update(answer={'status':'abstain','answer':None,'unit':request.unit,'explanation':'The scene provider could not complete the requested evidence processing.',
                               'citations':[], 'coverage':'Processing incomplete.', 'uncertainties':[type(exc).__name__]},stop_reason='provider_unavailable')
     result.update(seconds=time.monotonic()-started,events=events,gemini_calls=getattr(compiler,'calls',0),
