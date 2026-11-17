@@ -6,6 +6,7 @@ import hmac
 import json
 import math
 import re
+import unicodedata
 
 from pydantic import Field
 
@@ -94,9 +95,10 @@ def measurement_replays(scene, calculation):
                    or fact.attributes.get('source_clipped') for fact in (source_text, paper_text)):
                 raise ValueError('Source declarations are not visible native text')
             denominator = number(attrs['denominator'])
-            ratios = {float(value) for value in re.findall(r'(?<![\d.])1\s*:\s*(\d+(?:\.\d+)?)', source_text.label)}
+            declaration = unicodedata.normalize('NFKC', source_text.label)
+            ratios = {float(value.replace(',', '.')) for value in re.findall(r'(?<![\d.,])1\s*:\s*(\d+(?:[.,]\d+)?)\b', declaration)}
             paper = attrs['paper_format']
-            if ratios != {denominator} or paper not in paper_mm or not re.search(r'\b'+paper+r'\b', paper_text.label, re.I):
+            if ratios != {denominator} or paper not in paper_mm or not re.search(r'\b'+paper+r'\b', unicodedata.normalize('NFKC', paper_text.label), re.I):
                 raise ValueError('Source declaration differs from scale anchor')
             for key, locked in [('media_box_width_pt', 'pdf_media_box_width_pt'),
                                 ('media_box_height_pt', 'pdf_media_box_height_pt'), ('user_unit', 'pdf_user_unit')]:

@@ -31,6 +31,15 @@ def test_actual_pdf_measurement_replays_through_rotation_crop_and_paper_units(ro
     assert room['polygon'] and room['basis']['area_derivation']
 
 
+def test_comma_decimal_scale_matches_the_reader_without_a_locale_assumption():
+    scene = build_scene(scaled_pdf(scale='Scale 1:50,5'), 0, recipe())
+    receipt = verify(scene, measurement(scene))
+    assert receipt['matched']
+    replay, = receipt['measurement_replays']
+    assert replay['denominator'] == 50.5
+    assert replay['value_m2'] == pytest.approx(200*150*(50.5*.0254/72)**2, rel=1e-6)
+
+
 @pytest.fixture
 def measured():
     return build_scene(scaled_pdf(), 0, recipe())
