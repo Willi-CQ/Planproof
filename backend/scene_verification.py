@@ -54,6 +54,9 @@ def measurement_replays(scene, calculation):
     paper_mm = {'A0': (841, 1189), 'A1': (594, 841), 'A2': (420, 594),
                 'A3': (297, 420), 'A4': (210, 297), 'A5': (148, 210)}
     results = []
+    queries = QueryPlan.model_validate(calculation['plan']).queries
+    area_queries = {key for key, query in queries.items() if query.operation == 'sum' and query.quantity == 'm2'}
+    used_ids = {identifier for step in calculation['steps'] if step['query'] in area_queries for identifier in step['object_ids']}
     def number(value):
         if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
             raise MissingEvidence('Invalid source-declared measurement factor')
@@ -61,6 +64,8 @@ def measurement_replays(scene, calculation):
     def same(a, b):
         return math.isclose(number(a), number(b), rel_tol=1e-8, abs_tol=1e-7)
     for identifier in calculation['object_ids']:
+        if identifier not in used_ids:
+            continue
         obj = by_id[identifier]
         encoded = obj.attributes.get('area_derivation')
         if not encoded or obj.method == 'user':

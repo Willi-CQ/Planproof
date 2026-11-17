@@ -4,6 +4,7 @@ import json
 import pytest
 
 from scene_query import MissingEvidence, QueryPlan, execute
+from scene_contracts import Coverage
 from scene_readers import build_scene, recipe
 from scene_verification import verify
 from test_scene_scale_qualification import scaled_pdf
@@ -85,3 +86,14 @@ def test_explicit_user_quantity_is_not_presented_as_replayed_geometry(measured):
     assert receipt['matched'] and receipt['calculation']['value'] == 99
     assert not receipt['measurement_replays']
     assert next(obj for obj in receipt['objects'] if obj['id'] == room.id)['method'] == 'user'
+
+
+def test_count_or_text_does_not_claim_or_require_an_unused_area_derivation(measured):
+    room = next(obj for obj in measured.objects if obj.category == 'room')
+    room.quantities['m2'] += 1  # Unrelated to the recorded count request.
+    measured.coverage.append(Coverage(category='room', status='searched', reader='synthetic-inventory'))
+    calculation = execute(measured, QueryPlan.model_validate({'queries': {'count': {
+        'operation': 'count', 'selection': {'category': 'room'}}}}))
+    receipt = verify(measured, {'expected_revision': measured.revision, 'source_sha256': measured.source_sha256,
+                                'computation': calculation})
+    assert receipt['matched'] and calculation['value'] == 1 and not receipt['measurement_replays']
