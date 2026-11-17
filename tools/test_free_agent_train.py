@@ -12,6 +12,11 @@ from jsonschema.exceptions import ValidationError
 from tools import free_agent_train as train
 
 
+@pytest.fixture(autouse=True)
+def isolated_default_profile(monkeypatch):
+    monkeypatch.delenv("PLANPROOF_TRAIN_EXECUTION_PROFILE", raising=False)
+
+
 def dataset_fixture(tmp_path, task="router"):
     files = {}
     target = {"operation": "read_text", "scope": {}, "exclusions": [], "quantity_basis": None,
@@ -252,10 +257,12 @@ def test_training_requires_complete_cpu_proof_with_identical_source_bindings(tmp
     path = tmp_path / "cpu-admission.json"
     binding = {"configuration_sha256": "a" * 64, "base_revision": "pinned-engineering-fixture"}
     receipt = {"schema": "planproof-training-cpu-admission-v1", "status": "admitted_cpu_only", "binding": binding,
+               "task": "router", "execution_profile": "default", "profile_limits": train.config("router")["profile_limits"],
                "examples_scanned": 3000, "models_loaded": False, "gpu_attempt_reserved": False,
                "cuda_initialized": False, "failures": [], "all_prompt_padding_image_masks_verified": True}
     receipt["training_constructor_compatibility"] = {
         "status": "passed", "models_loaded": False, "trainer_instantiated": False, "cuda_initialized": False,
+        "execution_profile": "default", "profile_limits": train.config("router")["profile_limits"],
         "tasks": {task: {"actual_config_constructed": True, "trainer_signature_bound": True, "device": "cpu",
                          "fp16": True, "bf16": False, "max_steps": train.config(task)["max_steps"],
                          "warmup_steps": train.config(task)["warmup_steps"]} for task in ("router", "vision")},
@@ -273,6 +280,16 @@ def test_training_requires_complete_cpu_proof_with_identical_source_bindings(tmp
         train.environment.dump(path, changed)
         with pytest.raises(ValueError):
             train.verify_cpu_admission(path, binding, 3000)
+
+
+def test_default_cpu_proof_cannot_admit_repair_profile_even_with_identical_data_binding(tmp_path, monkeypatch):
+    path = tmp_path / "default-proof.json"
+    train.environment.dump(path, {"schema": "planproof-training-cpu-admission-v1", "status": "admitted_cpu_only", "task": "router",
+                                 "execution_profile": "default", "profile_limits": train.config("router")["profile_limits"],
+                                 "binding": {}, "examples_scanned": 3000})
+    monkeypatch.setenv("PLANPROOF_TRAIN_EXECUTION_PROFILE", "repair40")
+    with pytest.raises(ValueError, match="different execution profile"):
+        train.verify_cpu_admission(path, {}, 3000)
 
 
 @pytest.mark.parametrize("task,expected_steps", [("router", 6), ("vision", 3)])
@@ -300,10 +317,131 @@ def test_actual_pinned_sftconfig_constructors_and_sfttrainer_signature_are_check
 def test_token_mask_proof_without_actual_training_constructors_cannot_admit_gpu(tmp_path):
     path = tmp_path / "legacy-admission.json"
     train.environment.dump(path, {"schema": "planproof-training-cpu-admission-v1", "status": "admitted_cpu_only", "binding": {},
+                                 "task": "router", "execution_profile": "default", "profile_limits": train.config("router")["profile_limits"],
                                  "examples_scanned": 1, "models_loaded": False, "gpu_attempt_reserved": False,
                                  "cuda_initialized": False, "failures": [], "all_prompt_padding_image_masks_verified": True})
     with pytest.raises(ValueError, match="SFTConfig construction"):
         train.verify_cpu_admission(path, {}, 1)
+
+
+def repair_ledger_fixture(tmp_path, monkeypatch):
+    old_path = ledger_fixture(tmp_path / "old")
+    prior = train.read_json(old_path)
+    prior["other_development_device_seconds"] = 12570
+    train.environment.dump(old_path, prior)
+    for task in ("router", "vision"):
+        attempt = train.reserve_attempt(old_path, task, identity_fixture(task), 2)
+        train.finish_attempt(old_path, attempt["id"], "failed", 5, {"global_step": None})
+    prior_bytes = old_path.read_bytes()
+    prior = train.read_json(old_path)
+    destination = tmp_path / "repair"
+    destination.mkdir()
+    source = destination / "prior-training-ledger.json"
+    source.write_bytes(prior_bytes)
+    pin = train.environment.digest(source)
+    monkeypatch.setattr(train, "REPAIR40_PRIOR_LEDGER_SHA256", pin)
+    monkeypatch.setenv("PLANPROOF_TRAIN_EXECUTION_PROFILE", "repair40")
+    ledger = {"schema": "planproof-training-ledger-v1", "execution_profile": "repair40", "paid_spend_eur": 0,
+              "free_quota_verified": True, "quota_observed_at": "2026-11-17T00:00:00Z",
+              "training_device_seconds_max": 4800, "development_device_seconds_max": 21600,
+              "reserved_final_device_seconds": 7200, "max_lifetime_attempts": 4, "max_attempts_per_task": 2,
+              "other_development_device_seconds": 7300, "attempts": [],
+              "history": {"schema": "planproof-training-ledger-history-v1", "source_ledger_path": source.name,
+                          "source_ledger_sha256": pin, "attempts": deepcopy(prior["attempts"]), "reserved_device_seconds": 7200}}
+    path = destination / "quota-ledger.json"
+    train.environment.dump(path, ledger)
+    return path, source, prior_bytes
+
+
+def identity_fixture(task):
+    return ("a" if task == "router" else "b") * 64
+
+
+def test_repair40_profile_is_explicit_and_default_limits_unchanged(monkeypatch):
+    default = train.config("router")
+    assert default["execution_profile"] == "default"
+    assert (default["job_wall_seconds"], default["soft_training_seconds"], default["allocation_wall_seconds"]) == (1560, 1200, 1800)
+    assert default["training_device_seconds_max"] == 7200
+    monkeypatch.setenv("PLANPROOF_TRAIN_EXECUTION_PROFILE", "default")
+    assert train.config("router") == default
+    monkeypatch.setenv("PLANPROOF_TRAIN_EXECUTION_PROFILE", "repair40")
+    repair = train.config("router")
+    assert (repair["job_wall_seconds"], repair["soft_training_seconds"], repair["allocation_wall_seconds"]) == (960, 600, 1200)
+    assert repair["profile_limits"]["reservation_device_seconds_per_attempt"] == 2400
+    assert repair["training_device_seconds_max"] == 4800
+    assert repair["max_steps"] == default["max_steps"] and repair["warmup_steps"] == default["warmup_steps"]
+    assert train.identity(repair) != train.identity(default)
+
+
+@pytest.mark.parametrize("value", ["", "DEFAULT", "repair40 ", "repair", "repair400"])
+def test_execution_profile_rejects_unknown_or_ambiguous_values(monkeypatch, value):
+    monkeypatch.setenv("PLANPROOF_TRAIN_EXECUTION_PROFILE", value)
+    with pytest.raises(ValueError, match="Execution profile"):
+        train.config("router")
+
+
+def test_repair40_retains_two_prior_failures_and_allows_only_two_replacements(tmp_path, monkeypatch):
+    path, source, prior_bytes = repair_ledger_fixture(tmp_path, monkeypatch)
+    for task in ("router", "vision"):
+        attempt = train.reserve_attempt(path, task, "c" * 64 if task == "router" else "d" * 64, 2)
+        assert attempt["reserved_device_seconds"] == 2400 and attempt["execution_profile"] == "repair40"
+        train.finish_attempt(path, attempt["id"], "failed", 3, {"global_step": None})
+    ledger = train.read_json(path)
+    assert len(ledger["attempts"]) == 2 and len(ledger["history"]["attempts"]) == 2
+    assert source.read_bytes() == prior_bytes
+    assert ledger["history"]["attempts"] == json.loads(prior_bytes)["attempts"]
+    assert ledger["other_development_device_seconds"] + ledger["history"]["reserved_device_seconds"] + sum(a["reserved_device_seconds"] for a in ledger["attempts"]) == 19300
+    with pytest.raises(ValueError, match="two overall"):
+        train.reserve_attempt(path, "router", "e" * 64, 2)
+
+
+@pytest.mark.parametrize("change", ["history_rows", "source_bytes", "source_path", "lifetime_limit", "old_row_in_phase"])
+def test_repair40_rejects_history_rewrite_missing_bytes_and_hidden_resets(tmp_path, monkeypatch, change):
+    path, source, _ = repair_ledger_fixture(tmp_path, monkeypatch)
+    ledger = train.read_json(path)
+    if change == "history_rows":
+        ledger["history"]["attempts"] = []
+    elif change == "source_bytes":
+        source.write_bytes(b"tampered original ledger")
+    elif change == "source_path":
+        ledger["history"]["source_ledger_path"] = "../original.json"
+    elif change == "lifetime_limit":
+        ledger["max_lifetime_attempts"] = 5
+    else:
+        ledger["attempts"] = [deepcopy(ledger["history"]["attempts"][0])]
+    train.environment.dump(path, ledger)
+    with pytest.raises(ValueError):
+        train.reserve_attempt(path, "router", "c" * 64, 2)
+
+
+def test_repair40_development_gate_counts_history_once_and_keeps_final_reserve(tmp_path, monkeypatch):
+    path, _, _ = repair_ledger_fixture(tmp_path, monkeypatch)
+    ledger = train.read_json(path)
+    ledger["other_development_device_seconds"] = 10000
+    train.environment.dump(path, ledger)
+    train.reserve_attempt(path, "router", "c" * 64, 2)
+    with pytest.raises(ValueError, match="final reserve"):
+        train.reserve_attempt(path, "vision", "d" * 64, 2)
+    assert train.read_json(path)["reserved_final_device_seconds"] == 7200
+
+
+def test_default_profile_cannot_consume_repair_ledger(tmp_path, monkeypatch):
+    path, _, _ = repair_ledger_fixture(tmp_path, monkeypatch)
+    monkeypatch.delenv("PLANPROOF_TRAIN_EXECUTION_PROFILE")
+    with pytest.raises(ValueError):
+        train.reserve_attempt(path, "router", "c" * 64, 2)
+
+
+def test_repair40_resume_keeps_same_reservation_and_cumulative_shorter_deadline(tmp_path, monkeypatch):
+    path, source, prior_bytes = repair_ledger_fixture(tmp_path, monkeypatch)
+    first = train.reserve_attempt(path, "router", "c" * 64, 2)
+    train.finish_attempt(path, first["id"], "smoke_complete", 100, {"global_step": 1})
+    resumed = train.reserve_attempt(path, "router", "c" * 64, 2, first["id"])
+    assert resumed["reserved_device_seconds"] == 2400 and resumed["elapsed_wall_seconds"] == 100
+    assert len(train.read_json(path)["attempts"]) == 1 and source.read_bytes() == prior_bytes
+    train.finish_attempt(path, first["id"], "interrupted", 860, {})
+    with pytest.raises(ValueError, match="wall limit exhausted"):
+        train.reserve_attempt(path, "router", "c" * 64, 2, first["id"])
 
 
 def test_token_report_counts_entire_untruncated_distribution():

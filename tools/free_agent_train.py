@@ -33,6 +33,7 @@ except ImportError:
 
 SPLITS = ("train", "training_source_validation", "training_source_test")
 ORIGIN = "owned-synthetic-scene-v1"
+REPAIR40_PRIOR_LEDGER_SHA256 = "59a6eda4d93ddc0e2f02c8a013b85fb576fe05a5560ca59f13eb43aaefd110a0"
 VISION_TARGETS = (
     r"^model\.language_model\.layers\.[0-9]+\."
     r"(?:self_attn\.(?:q_proj|k_proj|v_proj|o_proj)|"
@@ -60,10 +61,24 @@ def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def execution_profile():
+    profile = os.environ.get("PLANPROOF_TRAIN_EXECUTION_PROFILE", "default")
+    if profile not in ("default", "repair40"):
+        raise ValueError("Execution profile must be unset/default or exactly repair40")
+    return profile
+
+
 def config(task):
     if task not in environment.MODELS:
         raise ValueError("Unknown adaptation task")
     steps = 120 if task == "router" else 60
+    profile = execution_profile()
+    repair = profile == "repair40"
+    limits = {"phase_max_attempts": 2, "lifetime_max_attempts": 4 if repair else 2,
+              "lifetime_max_attempts_per_task": 2 if repair else 1,
+              "phase_training_device_seconds_max": 4800 if repair else 7200,
+              "reservation_device_seconds_per_attempt": 2400 if repair else 3600,
+              "historical_reserved_device_seconds": 7200 if repair else 0}
     return {"protocol": "planproof-owned-adaptation-v1", "task": task, **environment.MODELS[task],
             "dtype": "float16", "bf16": False, "tf32": False, "attention": "sdpa", "device": 0,
             "quantization": "nf4_double" if task == "router" else None,
@@ -75,8 +90,10 @@ def config(task):
             "max_image_pixels": 262144, "max_images": 1, "seed": 49,
             "assistant_only_loss": task == "vision", "completion_only_loss": task == "router",
             "packing": False, "freeze_visual": True, "freeze_projector": True,
-            "max_attempts": 2, "training_device_seconds_max": 7200,
-            "job_wall_seconds": 1560, "allocation_wall_seconds": 1800, "soft_training_seconds": 1200,
+            "execution_profile": profile, "profile_limits": limits,
+            "max_attempts": 2, "training_device_seconds_max": limits["phase_training_device_seconds_max"],
+            "job_wall_seconds": 960 if repair else 1560, "allocation_wall_seconds": 1200 if repair else 1800,
+            "soft_training_seconds": 600 if repair else 1200,
             "router_chat_template_kwargs": {"enable_thinking": False},
             "router_token_contract": "native-nonthinking-prefix+separate-gold-native-endturn-v1",
             "heldout_generation_seconds": 120, "heldout_generation_max_rows": 4,
@@ -222,6 +239,44 @@ def locked_ledger(path):
         lock_path.unlink()
 
 
+def ledger_history(ledger, ledger_path, cfg):
+    """Repair authorization links immutable prior failures instead of resetting them."""
+    profile = cfg["execution_profile"]
+    if profile == "default":
+        if ledger.get("execution_profile", "default") != "default" or ledger.get("history"):
+            raise ValueError("Default training cannot consume a repair-phase ledger")
+        return [], 0
+    if (ledger.get("execution_profile") != "repair40" or ledger.get("max_lifetime_attempts") != 4
+            or ledger.get("max_attempts_per_task") != 2):
+        raise ValueError("Explicit repair40 lifetime authorization is missing")
+    history = ledger.get("history", {})
+    if (history.get("schema") != "planproof-training-ledger-history-v1"
+            or history.get("source_ledger_path") != "prior-training-ledger.json"
+            or history.get("source_ledger_sha256") != REPAIR40_PRIOR_LEDGER_SHA256
+            or history.get("reserved_device_seconds") != 7200):
+        raise ValueError("Repair history is not the approved immutable failed ledger")
+    source = environment.safe_file(Path(ledger_path).parent, history["source_ledger_path"])
+    if environment.digest(source) != REPAIR40_PRIOR_LEDGER_SHA256:
+        raise ValueError("Original training ledger bytes changed")
+    prior = read_json(source)
+    if (prior.get("schema") != "planproof-training-ledger-v1" or prior.get("paid_spend_eur") != 0
+            or prior.get("training_device_seconds_max") != 7200 or prior.get("development_device_seconds_max") != 21600
+            or prior.get("reserved_final_device_seconds") != 7200 or prior.get("execution_profile", "default") != "default"):
+        raise ValueError("Historical training ledger has different approved limits")
+    attempts = prior.get("attempts", [])
+    if (history.get("attempts") != attempts or len(attempts) != 2
+            or {row.get("task") for row in attempts} != {"router", "vision"}
+            or len({row.get("id") for row in attempts}) != 2
+            or any(row.get("status") != "failed" or row.get("reserved_device_seconds") != 3600
+                   or row.get("allocated_gpus") != 2 or row.get("elapsed_wall_seconds", -1) < 0
+                   or row.get("receipt", {}).get("global_step") not in (None, 0) for row in attempts)):
+        raise ValueError("The complete two failed pre-optimizer attempts must remain unchanged")
+    # Prior 'other' was a conservative pre-run upper bound. Root now attests a
+    # post-closure non-training estimate; preserve the old bytes, never double-add
+    # that old bound to the newly attested non-training charge.
+    return attempts, 7200
+
+
 def reserve_attempt(ledger_path, task, binding, allocated_gpus, resume_id=None):
     """Reserve whole allocation on admission; failures never refund training time."""
     cfg = config(task)
@@ -231,18 +286,27 @@ def reserve_attempt(ledger_path, task, binding, allocated_gpus, resume_id=None):
         ledger = read_json(path)
         if ledger.get("schema") != "planproof-training-ledger-v1" or ledger.get("paid_spend_eur") != 0:
             raise ValueError("Root-provided zero-spend training ledger required")
-        if ledger.get("training_device_seconds_max") != 7200 or ledger.get("development_device_seconds_max") != 21600 or ledger.get("reserved_final_device_seconds") != 7200:
+        if ledger.get("training_device_seconds_max") != cfg["training_device_seconds_max"] or ledger.get("development_device_seconds_max") != 21600 or ledger.get("reserved_final_device_seconds") != 7200:
             raise ValueError("Approved development/training/final allocation limits differ")
+        historical, historical_reserved = ledger_history(ledger, path, cfg)
         attempts = ledger.get("attempts", [])
         if ledger.get("free_quota_verified") is not True or not isinstance(ledger.get("quota_observed_at"), str):
             raise ValueError("Current free account quota attestation is missing")
         if not isinstance(ledger.get("other_development_device_seconds", 0), (int, float)) or ledger.get("other_development_device_seconds", 0) < 0:
             raise ValueError("Invalid prior development accounting")
         if not isinstance(attempts, list) or len(attempts) > 2 or any(
-            a.get("reserved_device_seconds") != 3600 or a.get("allocated_gpus") != 2 or a.get("elapsed_wall_seconds", -1) < 0
+            a.get("reserved_device_seconds") != cfg["profile_limits"]["reservation_device_seconds_per_attempt"]
+            or a.get("allocated_gpus") != 2 or a.get("elapsed_wall_seconds", -1) < 0
+            or a.get("task") not in environment.MODELS
+            or (cfg["execution_profile"] == "repair40" and a.get("execution_profile") != "repair40")
             for a in attempts
         ):
             raise ValueError("Prior training admissions are invalid")
+        lifetime = historical + attempts
+        if (len(lifetime) > cfg["profile_limits"]["lifetime_max_attempts"]
+                or len({a.get("id") for a in lifetime}) != len(lifetime)
+                or any(value > cfg["profile_limits"]["lifetime_max_attempts_per_task"] for value in Counter(a.get("task") for a in lifetime).values())):
+            raise ValueError("Training lifetime attempts or per-task count exceed authorization")
         if resume_id:
             attempt = next((a for a in attempts if a["id"] == resume_id), None)
             if attempt is None or attempt.get("binding_sha256") != binding or attempt.get("status") not in ("interrupted", "smoke_complete"):
@@ -255,14 +319,16 @@ def reserve_attempt(ledger_path, task, binding, allocated_gpus, resume_id=None):
             charge = allocated_gpus * cfg["allocation_wall_seconds"]
             if len(attempts) >= 2 or any(a.get("task") == task for a in attempts):
                 raise ValueError("At most one admitted training attempt per task, two overall")
-            if sum(a["reserved_device_seconds"] for a in attempts) + charge > 7200:
+            if sum(a["reserved_device_seconds"] for a in attempts) + charge > cfg["training_device_seconds_max"]:
                 raise ValueError("Combined training allocation exhausted")
-            if ledger.get("other_development_device_seconds", 0) + sum(a["reserved_device_seconds"] for a in attempts) + charge > 21600:
+            if ledger.get("other_development_device_seconds", 0) + historical_reserved + sum(a["reserved_device_seconds"] for a in attempts) + charge > 21600:
                 raise ValueError("Development allocation exhausted; final reserve is unavailable")
             attempt = {"id": f"{task}-{binding[:16]}", "task": task, "binding_sha256": binding,
                        "status": "running", "admitted_at": utc(), "allocated_gpus": allocated_gpus,
                        "reserved_device_seconds": charge, "elapsed_wall_seconds": 0,
                        "attempts_retained_regardless_success": True}
+            if cfg["execution_profile"] == "repair40":
+                attempt["execution_profile"] = "repair40"
             attempts.append(attempt)
             ledger["attempts"] = attempts
         environment.dump(path, ledger)
@@ -383,7 +449,8 @@ def training_constructor_fixture():
     if torch.cuda.is_initialized():
         raise RuntimeError("Model-free constructor fixture requires uninitialized CUDA")
     result = {"status": "passed", "tasks": {}, "models_loaded": False, "trainer_instantiated": False,
-              "runtime_override": {"use_cpu": True}, "precision_override": False}
+              "runtime_override": {"use_cpu": True}, "precision_override": False,
+              "execution_profile": execution_profile(), "profile_limits": config("router")["profile_limits"]}
     with tempfile.TemporaryDirectory(prefix="planproof-sft-constructors-") as scratch:
         for task in ("router", "vision"):
             cfg = config(task)
@@ -689,6 +756,12 @@ def verify_cpu_admission(path, binding, train_count):
         raise ValueError("All-example CPU token/mask admission has not passed")
     if receipt.get("binding") != binding or receipt.get("examples_scanned") != train_count:
         raise ValueError("CPU admission belongs to a different source/model/config/environment")
+    task = receipt.get("task")
+    if task not in environment.MODELS:
+        raise ValueError("CPU admission has no supported model task")
+    profile_cfg = config(task)
+    if receipt.get("execution_profile") != profile_cfg["execution_profile"] or receipt.get("profile_limits") != profile_cfg["profile_limits"]:
+        raise ValueError("CPU admission belongs to a different execution profile or approved limits")
     if receipt.get("models_loaded") is not False or receipt.get("gpu_attempt_reserved") is not False or receipt.get("cuda_initialized") is not False:
         raise ValueError("CPU preparation receipt does not preserve the no-model/no-GPU boundary")
     if receipt.get("failures") or receipt.get("all_prompt_padding_image_masks_verified") is not True:
@@ -698,6 +771,8 @@ def verify_cpu_admission(path, binding, train_count):
         raise ValueError("Actual CPU SFTConfig construction and SFTTrainer signature gate are missing")
     if constructors.get("models_loaded") is not False or constructors.get("trainer_instantiated") is not False or constructors.get("cuda_initialized") is not False:
         raise ValueError("Configuration constructor proof crossed its model-free CPU boundary")
+    if constructors.get("execution_profile") != profile_cfg["execution_profile"] or constructors.get("profile_limits") != profile_cfg["profile_limits"]:
+        raise ValueError("Training constructors were not checked for this execution profile")
     for task, proof in constructors["tasks"].items():
         cfg = config(task)
         if (proof.get("actual_config_constructed") is not True or proof.get("trainer_signature_bound") is not True
@@ -1017,6 +1092,7 @@ def admit_only(args):
     args.out.mkdir(parents=True)
     cfg = config(args.task)
     result = {"schema": "planproof-training-cpu-admission-v1", "task": args.task,
+              "execution_profile": cfg["execution_profile"], "profile_limits": cfg["profile_limits"],
               "status": "preparing_cpu_only", "started_at": utc(), "models_loaded": False,
               "gpu_attempt_reserved": False, "cuda_initialized": False, "examples_scanned": 0,
               "qualified": False, "real_plan_accuracy_claim": False, "failures": [], "paid_spend_eur": 0,
@@ -1219,6 +1295,7 @@ def run(args):
     attempt = None
     owns_output = False
     report = {"schema": "planproof-training-receipt-v1", "task": args.task, "started_at": utc(),
+              "execution_profile": cfg["execution_profile"], "profile_limits": cfg["profile_limits"],
               "status": "preparing", "training_started": False, "qualified": False,
               "real_plan_accuracy_claim": False, "paid_spend_eur": 0}
     try:
