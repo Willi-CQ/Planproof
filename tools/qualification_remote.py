@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -159,6 +160,7 @@ def data_packet(source, out, receipt):
     command([sys.executable, '-m', 'pip', 'install', 'PyMuPDF>=1.26,<2'], Path('/tmp'), out/'data-dependencies.log', 300)
     import pymupdf
     excluded, groups, hashes = exclusions()
+    decoded_hashes=set(excluded.get('decoded_sha256', []))
     receipt['exclusions_sha256'] = hashlib.sha256(json.dumps(excluded, sort_keys=True).encode()).hexdigest()
     pools = defaultdict(list)
     selected_groups = set()
@@ -240,6 +242,13 @@ def data_packet(source, out, receipt):
                         if sha in hashes:
                             asset_cache[row['path']] = None
                             continue
+                        if PurePosixPath(row['path']).suffix.lower() in ('.png', '.jpg', '.jpeg'):
+                            from PIL import Image
+                            with Image.open(io.BytesIO(payload)) as image:
+                                decoded=hashlib.sha256(str(image.size).encode()+image.convert('RGB').tobytes()).hexdigest()
+                            if decoded in decoded_hashes:
+                                asset_cache[row['path']]=None
+                                continue
                         asset = Path('sources')/(sha+PurePosixPath(row['path']).suffix.lower())
                         destination = out/asset
                         destination.parent.mkdir(exist_ok=True)

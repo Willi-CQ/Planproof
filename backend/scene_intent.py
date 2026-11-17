@@ -199,6 +199,26 @@ def guard_plan(question,scene,plan,unit=None):
         independent=count_plan(question,scene,unit)
         if unresolved and independent is None:
             raise ValueError('Unresolved conditions cannot become a whole-page count')
+        if independent is None:
+            # The local model may recognize harmless paraphrases, but a list of
+            # known danger words cannot establish the absence of OTHER modifiers.
+            # Consume explicit target nouns, then allow only bounded request words.
+            # Unknown material/orientation/condition words must not disappear.
+            targets={q.selection.category for q in plan.queries.values()}
+            named={REVERSE[m[0]] for m in NOUN.finditer(normalized)}
+            remainder=NOUN.sub(' ',normalized)
+            if 'floor' in targets and re.search(r'\b(?:floors|storeys?|kerrosta|geschosse)\b',remainder):
+                named.add('floor')
+                remainder=re.sub(r'\b(?:floors|storeys?|kerrosta|geschosse)\b',' ',remainder)
+            harmless=set(('how many count all the number of total please tell me give could you provide '
+                          'what is are there shown drawn visible depicted on in this floor plan floorplan drawing page '
+                          'and or und oder ja tai et ou '
+                          'wie viele zähle alle sind auf diesem dem grundriss dargestellt eingezeichnet gezeichnet '
+                          'kuinka monta laske pohjapiirustukseen pohjapiirustuksessa on piirretty '
+                          'combien de sont dessinés dessinées représentés représentées sur ce').split())
+            words=re.findall(r"[^\W_]+(?:['’][^\W_]+)?",remainder,flags=re.UNICODE)
+            if named!=targets or any(word not in harmless for word in words):
+                raise ValueError('Unrecognized target or modifier cannot be dropped by the local compiler')
     if unit in ('m²','m2','ft²','ft2','m','ft','text'):
         requested={'m²':'m2','ft²':'ft2'}.get(unit,unit)
         if plan.unit!=requested:

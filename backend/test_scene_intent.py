@@ -70,6 +70,24 @@ def test_scoped_zero_count_cites_the_selected_scope():
         execute(scene,missing_other)
 
 
+@pytest.mark.parametrize('question', [
+    'How many wooden windows are shown?',
+    'Please count north-facing windows.',
+    'Give me the number of frosted windows on this drawing.',
+    'Combien de fenêtres triangulaires sont dessinées sur ce plan?',
+    'Wie viele beschädigte Fenster sind auf diesem Grundriss?',
+    'How many windows are exactly 2 metres wide?',
+])
+def test_model_cannot_silently_discard_an_unlisted_modifier(question):
+    with pytest.raises(ValueError):
+        translate_raster_call(raster_call(), question, facts(), 'count')
+
+
+def test_model_can_translate_bounded_harmless_paraphrase():
+    translated=translate_raster_call(raster_call(), 'Could you please give me the total number of windows shown?', facts(), 'count')
+    assert translated.queries['q0'].selection.category=='window'
+
+
 @pytest.mark.parametrize('question',[
     'How many door leaves are there?',
     'How many main entrance doors are there?',

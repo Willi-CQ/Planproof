@@ -66,6 +66,7 @@ REVIEW_HTML = r'''<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-qualification'; connect-src 'none'">
 <title>PlanProof independent source __ROLE__</title>
+<style>#identity,#question{overflow-wrap:anywhere}</style>
 <style>
 body{font:16px system-ui;margin:0;background:#f5f7f4;color:#183127}header,main{max-width:1250px;margin:auto;padding:20px}header{background:#e4ece3}input,select,textarea,button{font:inherit;max-width:100%;box-sizing:border-box}button{padding:8px 12px;cursor:pointer}label{display:block;margin:10px 0}input[type=text],input[type=number],textarea{width:100%;padding:7px}textarea{min-height:72px}.grid{display:grid;grid-template-columns: minmax(0,2fr) minmax(260px,1fr);gap:20px}.drawing{position:relative;align-self:start;background:white;touch-action:none}.drawing img{width:100%;display:block}.drawing svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.drawing rect{fill:#e8ab1b33;stroke:#cd8700;stroke-width:2;vector-effect:non-scaling-stroke}#notice{font-weight:600;color:#79451b}small{display:block}fieldset{border:1px solid #b4c6b5}#prior{white-space:pre-wrap;overflow-wrap:anywhere}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}#progress{margin-left:auto}@media(max-width:800px){.grid{grid-template-columns:1fr}}
 </style>
