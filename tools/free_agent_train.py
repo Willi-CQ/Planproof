@@ -34,6 +34,7 @@ except ImportError:
 SPLITS = ("train", "training_source_validation", "training_source_test")
 ORIGIN = "owned-synthetic-scene-v1"
 REPAIR40_PRIOR_LEDGER_SHA256 = "59a6eda4d93ddc0e2f02c8a013b85fb576fe05a5560ca59f13eb43aaefd110a0"
+RETRY30_PRIOR_LEDGER_SHA256 = "0d13a77346af3d856c1f5362de7ffcbebf6b35e6666a2558aa4035f475edc34e"
 VISION_TARGETS = (
     r"^model\.language_model\.layers\.[0-9]+\."
     r"(?:self_attn\.(?:q_proj|k_proj|v_proj|o_proj)|"
@@ -63,8 +64,8 @@ def read_json(path):
 
 def execution_profile():
     profile = os.environ.get("PLANPROOF_TRAIN_EXECUTION_PROFILE", "default")
-    if profile not in ("default", "repair40"):
-        raise ValueError("Execution profile must be unset/default or exactly repair40")
+    if profile not in ("default", "repair40", "retry30"):
+        raise ValueError("Execution profile must be unset/default, repair40 or retry30")
     return profile
 
 
@@ -74,11 +75,12 @@ def config(task):
     steps = 120 if task == "router" else 60
     profile = execution_profile()
     repair = profile == "repair40"
-    limits = {"phase_max_attempts": 2, "lifetime_max_attempts": 4 if repair else 2,
-              "lifetime_max_attempts_per_task": 2 if repair else 1,
-              "phase_training_device_seconds_max": 4800 if repair else 7200,
-              "reservation_device_seconds_per_attempt": 2400 if repair else 3600,
-              "historical_reserved_device_seconds": 7200 if repair else 0}
+    retry = profile == "retry30"
+    limits = {"phase_max_attempts": 2, "lifetime_max_attempts": 6 if retry else 4 if repair else 2,
+              "lifetime_max_attempts_per_task": 3 if retry else 2 if repair else 1,
+              "phase_training_device_seconds_max": 3600 if retry else 4800 if repair else 7200,
+              "reservation_device_seconds_per_attempt": 1800 if retry else 2400 if repair else 3600,
+              "historical_reserved_device_seconds": 12000 if retry else 7200 if repair else 0}
     return {"protocol": "planproof-owned-adaptation-v1", "task": task, **environment.MODELS[task],
             "dtype": "float16", "bf16": False, "tf32": False, "attention": "sdpa", "device": 0,
             "quantization": "nf4_double" if task == "router" else None,
@@ -92,8 +94,10 @@ def config(task):
             "packing": False, "freeze_visual": True, "freeze_projector": True,
             "execution_profile": profile, "profile_limits": limits,
             "max_attempts": 2, "training_device_seconds_max": limits["phase_training_device_seconds_max"],
-            "job_wall_seconds": 960 if repair else 1560, "allocation_wall_seconds": 1200 if repair else 1800,
-            "soft_training_seconds": 600 if repair else 1200,
+            "job_wall_seconds": 660 if retry else 960 if repair else 1560,
+            "allocation_wall_seconds": 900 if retry else 1200 if repair else 1800,
+            "soft_training_seconds": 360 if retry else 600 if repair else 1200,
+            "amp_initial_scale": 128.0 if retry else None,
             "router_chat_template_kwargs": {"enable_thinking": False},
             "router_token_contract": "native-nonthinking-prefix+separate-gold-native-endturn-v1",
             "heldout_generation_seconds": 120, "heldout_generation_max_rows": 4,
@@ -246,6 +250,56 @@ def ledger_history(ledger, ledger_path, cfg):
         if ledger.get("execution_profile", "default") != "default" or ledger.get("history"):
             raise ValueError("Default training cannot consume a repair-phase ledger")
         return [], 0
+    if profile == "retry30":
+        history = ledger.get("history", {})
+        if (ledger.get("execution_profile") != "retry30" or ledger.get("max_lifetime_attempts") != 6
+                or ledger.get("max_attempts_per_task") != 3
+                or history.get("schema") != "planproof-training-ledger-history-v2"
+                or history.get("source_ledger_path") != "prior-repair-ledger.json"
+                or history.get("source_ledger_sha256") != RETRY30_PRIOR_LEDGER_SHA256
+                or history.get("original_ledger_path") != "prior-training-ledger.json"
+                or history.get("original_ledger_sha256") != REPAIR40_PRIOR_LEDGER_SHA256
+                or history.get("reserved_device_seconds") != 12000):
+            raise ValueError("Explicit retry30 lifetime authorization and immutable lineage are required")
+        parent = Path(ledger_path).parent
+        repair_source = environment.safe_file(parent, history["source_ledger_path"])
+        original_source = environment.safe_file(parent, history["original_ledger_path"])
+        if (environment.digest(repair_source) != RETRY30_PRIOR_LEDGER_SHA256
+                or environment.digest(original_source) != REPAIR40_PRIOR_LEDGER_SHA256):
+            raise ValueError("Retry history raw ledger bytes changed")
+        repair = read_json(repair_source)
+        original, _ = ledger_history(repair, repair_source, {"execution_profile": "repair40"})
+        attempts = repair.get("attempts", [])
+        if (repair.get("schema") != "planproof-training-ledger-v1" or repair.get("paid_spend_eur") != 0
+                or repair.get("training_device_seconds_max") != 4800 or repair.get("development_device_seconds_max") != 21600
+                or repair.get("reserved_final_device_seconds") != 7200 or len(attempts) != 2
+                or {row.get("task") for row in attempts} != {"router", "vision"}
+                or any(row.get("status") != "failed" or row.get("reserved_device_seconds") != 2400
+                       or row.get("execution_profile") != "repair40" or row.get("allocated_gpus") != 2
+                       or row.get("elapsed_wall_seconds", -1) < 0
+                       or row.get("receipt", {}).get("global_step") not in (None, 0) for row in attempts)):
+            raise ValueError("Retry requires both complete failed repair40 attempts")
+        retained = original + attempts
+        if history.get("attempts") != retained or len({row.get("id") for row in retained}) != 4:
+            raise ValueError("All four failed admissions must remain unchanged")
+        accounting = ledger.get("accounting", {})
+        actual = accounting.get("closed_actual_device_seconds")
+        if (accounting.get("basis") != "closed_actual_allocation" or type(actual) not in (int, float)
+                or not math.isfinite(actual) or actual < 10656
+                or ledger.get("other_development_device_seconds") != actual
+                or accounting.get("historical_reserved_device_seconds") != 12000
+                or accounting.get("released_unused_reservation") is not True
+                or accounting.get("historical_cost_already_in_global_actual") is not True
+                or accounting.get("owner_instruction") != "okay, then go on and please try again"
+                or accounting.get("authorization") != "explicit_owner_retry30_after_four_failed_attempts"
+                or not isinstance(accounting.get("attestation_source"), str) or not accounting["attestation_source"].strip()):
+            raise ValueError("Explicit closed-allocation accounting attestation is required")
+        if actual + cfg["training_device_seconds_max"] > 21600:
+            raise ValueError("Closed actual allocation plus the new phase exceeds development budget")
+        # All prior actual GPU allocation is included once in `actual`. Retain
+        # 12000 original reservations for audit; release their unused remainder
+        # only under this new owner-authorized closed-job accounting basis.
+        return retained, 0
     if (ledger.get("execution_profile") != "repair40" or ledger.get("max_lifetime_attempts") != 4
             or ledger.get("max_attempts_per_task") != 2):
         raise ValueError("Explicit repair40 lifetime authorization is missing")
@@ -278,7 +332,7 @@ def ledger_history(ledger, ledger_path, cfg):
 
 
 def reserve_attempt(ledger_path, task, binding, allocated_gpus, resume_id=None):
-    """Reserve whole allocation on admission; failures never refund training time."""
+    """Reserve active allocations; immutable closed phases follow their explicit accounting basis."""
     cfg = config(task)
     if allocated_gpus != 2:
         raise ValueError("This protocol conservatively reserves the two allocated T4s")
@@ -298,7 +352,7 @@ def reserve_attempt(ledger_path, task, binding, allocated_gpus, resume_id=None):
             a.get("reserved_device_seconds") != cfg["profile_limits"]["reservation_device_seconds_per_attempt"]
             or a.get("allocated_gpus") != 2 or a.get("elapsed_wall_seconds", -1) < 0
             or a.get("task") not in environment.MODELS
-            or (cfg["execution_profile"] == "repair40" and a.get("execution_profile") != "repair40")
+            or (cfg["execution_profile"] != "default" and a.get("execution_profile") != cfg["execution_profile"])
             for a in attempts
         ):
             raise ValueError("Prior training admissions are invalid")
@@ -327,8 +381,8 @@ def reserve_attempt(ledger_path, task, binding, allocated_gpus, resume_id=None):
                        "status": "running", "admitted_at": utc(), "allocated_gpus": allocated_gpus,
                        "reserved_device_seconds": charge, "elapsed_wall_seconds": 0,
                        "attempts_retained_regardless_success": True}
-            if cfg["execution_profile"] == "repair40":
-                attempt["execution_profile"] = "repair40"
+            if cfg["execution_profile"] != "default":
+                attempt["execution_profile"] = cfg["execution_profile"]
             attempts.append(attempt)
             ledger["attempts"] = attempts
         environment.dump(path, ledger)
@@ -474,7 +528,48 @@ def training_constructor_fixture():
     result["cuda_initialized"] = torch.cuda.is_initialized()
     if result["cuda_initialized"]:
         raise RuntimeError("CPU configuration constructor unexpectedly initialized CUDA")
+    result["amp_scale_configuration"] = cpu_amp_scale_fixture()
     return result
+
+
+def configure_amp_initial_scale(scaler, cfg):
+    """Configure a new scaler once via public state APIs, never after resume load."""
+    requested = cfg.get("amp_initial_scale")
+    if requested is None:
+        return {"configured": False, "existing_profile_behavior_preserved": True}
+    if cfg["execution_profile"] != "retry30" or requested != 128.0 or scaler is None:
+        raise RuntimeError("retry30 requires its explicit enabled AMP GradScaler initial scale128")
+    if not scaler.is_enabled():
+        raise RuntimeError("Initial AMP scale may only be configured on a fresh enabled scaler")
+    before = dict(scaler.state_dict())
+    if not before or before.get("_growth_tracker") != 0:
+        raise RuntimeError("Initial AMP scale may only be configured on a fresh enabled scaler")
+    desired = {**before, "scale": requested}
+    scaler.load_state_dict(desired)
+    after = dict(scaler.state_dict())
+    if after != desired or any(after[key] != value for key, value in before.items() if key != "scale"):
+        raise RuntimeError("AMP initial-scale configuration changed growth/backoff policy")
+    return {"configured": True, "public_state_api_only": True, "before": before, "after": after,
+            "checkpoint_resume_must_override_initial_scale": True}
+
+
+def cpu_amp_scale_fixture():
+    """Real CPU GradScaler state API fixture; no forward/backward/optimizer steps."""
+    import torch
+    cfg = config("router")
+    scaler = torch.amp.GradScaler("cpu")
+    initial = dict(scaler.state_dict())
+    configured = configure_amp_initial_scale(scaler, cfg)
+    expected = dict(scaler.state_dict())
+    persisted = {**expected, "scale": 32.0, "_growth_tracker": 7}
+    scaler.load_state_dict(persisted)
+    if scaler.state_dict() != persisted:
+        raise RuntimeError("Public GradScaler API did not preserve resumed scale/growth state")
+    if cfg["execution_profile"] != "retry30" and expected != initial:
+        raise RuntimeError("Existing execution profile changed AMP initialization")
+    return {"actual_cpu_grad_scaler": True, "execution_profile": cfg["execution_profile"],
+            "configuration": configured, "resumed_state": scaler.state_dict(),
+            "resume_state_preserved": True, "optimizer_steps": 0, "cuda_initialized": torch.cuda.is_initialized()}
 
 
 def cpu_compatibility_fixture():
@@ -1302,7 +1397,7 @@ def admit_only(args):
         environment.dump(args.out / "cpu-admission.json", result)
 
 
-def make_trainer(cfg, model, processor, dataset, out, callback, *, cpu_fixture=False):
+def make_trainer(cfg, model, processor, dataset, out, callback, *, cpu_fixture=False, resume_checkpoint=None):
     import torch
     from trl import SFTConfig, SFTTrainer
 
@@ -1312,6 +1407,18 @@ def make_trainer(cfg, model, processor, dataset, out, callback, *, cpu_fixture=F
              "restoration_scope": "previously admitted decoder LoRA parameters only"}
 
     class FiniteTrainer(SFTTrainer):
+        def _load_scaler(self, checkpoint):
+            result = super()._load_scaler(checkpoint)
+            if checkpoint is not None and cfg["execution_profile"] == "retry30":
+                saved = torch.load(Path(checkpoint) / "scaler.pt", map_location="cpu", weights_only=True)
+                actual = self.accelerator.scaler.state_dict()
+                if actual != saved:
+                    raise RuntimeError("Checkpoint AMP scale/growth state was not restored exactly")
+                audit["resumed_amp_state"] = {"state": actual, "persisted_state_preserved": True,
+                                               "initial_scale_reapplied": False}
+                environment.dump(out / "adapter-dtype-audit.json", audit)
+            return result
+
         def create_optimizer(self):
             allowed = assert_fp32_adapter_masters(self.model)
             result = super().create_optimizer()
@@ -1354,6 +1461,16 @@ def make_trainer(cfg, model, processor, dataset, out, callback, *, cpu_fixture=F
     audit["after_upstream_init"] = parameter_inventory(trainer.model)
     audit["restoration"] = restore_adapter_masters(trainer.model, masters)
     audit["after_restoration"] = parameter_inventory(trainer.model)
+    if cpu_fixture and cfg["execution_profile"] == "retry30" and trainer.accelerator.scaler is None:
+        # CPU fixture exercises the same public state APIs, not CUDA AMP kernels.
+        trainer.accelerator.scaler = torch.amp.GradScaler("cpu")
+    audit["amp_initial_scale_configuration"] = (
+        {"configured": False, "stage": "resume_constructor", "checkpoint_state_pending_restore": True,
+         "initial_scale_reapplied": False} if resume_checkpoint is not None
+        else {**configure_amp_initial_scale(trainer.accelerator.scaler, cfg), "stage": "fresh_constructor"})
+    if cfg["execution_profile"] == "retry30" and (trainer.accelerator.scaler is None
+            or not trainer.accelerator.scaler.is_enabled() or not trainer.accelerator.scaler.state_dict()):
+        raise RuntimeError("retry30 requires an enabled AMP scaler before optimizer creation")
     trainer.planproof_dtype_audit = audit
     environment.dump(out / "adapter-dtype-audit.json", audit)
     return trainer
@@ -1401,8 +1518,15 @@ def cpu_peft_dtype_fixture():
                     parameter.fill_(0.123456789)
             model.is_loaded_in_4bit = quantized_policy
             model.config.use_cache = False
+            resume_checkpoint = None
+            if execution_profile() == "retry30" and not quantized_policy:
+                resume_checkpoint = Path(scratch) / case / "resume-scale-fixture"
+                resume_checkpoint.mkdir(parents=True)
+                state = {**torch.amp.GradScaler("cpu").state_dict(), "scale": 32.0, "_growth_tracker": 7,
+                         "growth_factor": 4.0, "backoff_factor": 0.25, "growth_interval": 123}
+                torch.save(state, resume_checkpoint / "scaler.pt")
             trainer = make_trainer(config("router"), model, tokenizer, dataset,
-                                   Path(scratch) / case, TrainerCallback(), cpu_fixture=True)
+                                   Path(scratch) / case, TrainerCallback(), cpu_fixture=True, resume_checkpoint=resume_checkpoint)
             audit = trainer.planproof_dtype_audit
             upstream = audit["after_upstream_init"]["trainable_parameter_dtypes"]
             if quantized_policy and not upstream.get("torch.bfloat16"):
@@ -1412,6 +1536,20 @@ def cpu_peft_dtype_fixture():
             trainer.create_optimizer()
             if trainer.optimizer.state or trainer.state.global_step != 0:
                 raise RuntimeError("CPU dtype fixture unexpectedly advanced optimizer state")
+            if execution_profile() == "retry30":
+                if resume_checkpoint is None:
+                    persisted = {**trainer.accelerator.scaler.state_dict(), "scale": 32.0, "_growth_tracker": 7}
+                    checkpoint = Path(scratch) / case / "resume-scale-fixture"
+                    checkpoint.mkdir()
+                    torch.save(persisted, checkpoint / "scaler.pt")
+                else:
+                    checkpoint = resume_checkpoint
+                    persisted = torch.load(checkpoint / "scaler.pt", map_location="cpu", weights_only=True)
+                    if audit["amp_initial_scale_configuration"]["configured"]:
+                        raise RuntimeError("Resume constructor reapplied the fresh AMP initial scale")
+                trainer._load_scaler(str(checkpoint))
+                if trainer.accelerator.scaler.state_dict() != persisted:
+                    raise RuntimeError("Actual Trainer resume reset the persisted AMP scale")
             result["cases"][case] = {"actual_sft_trainer_constructed": True,
                                     "quantized_policy_marker_only": quantized_policy,
                                     "dtype_audit": audit, "optimizer_state_entries": len(trainer.optimizer.state),
@@ -1553,7 +1691,7 @@ def run(args):
         dataset = project_dataset(args.task, rows, args.data_root, processor)
         expected_step = prior_checkpoint["global_step"] if prior_checkpoint else 0
         callback = safety_callback(cfg, started, elapsed_before, binding, smoke=checkpoint is None, expected_resume_step=expected_step)
-        trainer = make_trainer(cfg, model, processor, dataset, args.out / "checkpoints", callback)
+        trainer = make_trainer(cfg, model, processor, dataset, args.out / "checkpoints", callback, resume_checkpoint=checkpoint)
         report["parameter_admission"] = parameters
         report["post_trainer_dtype_admission"] = trainer.planproof_dtype_audit
         report["loss_mask_admission"] = check_dataset_masks(trainer, rows, cfg)
@@ -1579,7 +1717,7 @@ def run(args):
         model, processor, _ = load_training_model(cfg, args.model_root, completed)
         callback = safety_callback(cfg, started, elapsed_before, binding, smoke=args.smoke_only,
                                    expected_resume_step=checkpoint_info["global_step"])
-        trainer = make_trainer(cfg, model, processor, dataset, args.out / "checkpoints", callback)
+        trainer = make_trainer(cfg, model, processor, dataset, args.out / "checkpoints", callback, resume_checkpoint=completed)
         report["resumed_post_trainer_dtype_admission"] = trainer.planproof_dtype_audit
         after = output_probe(model, processor, trainer)
         if not torch.allclose(torch.tensor(before), torch.tensor(after), rtol=1e-4, atol=1e-4):

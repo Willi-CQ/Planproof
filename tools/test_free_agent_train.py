@@ -444,6 +444,90 @@ def test_repair40_resume_keeps_same_reservation_and_cumulative_shorter_deadline(
         train.reserve_attempt(path, "router", "c" * 64, 2, first["id"])
 
 
+def retry_ledger_fixture(tmp_path, monkeypatch):
+    path, source, original_bytes = repair_ledger_fixture(tmp_path, monkeypatch)
+    for task in ("router", "vision"):
+        attempt = train.reserve_attempt(path, task, ("c" if task == "router" else "d") * 64, 2)
+        train.finish_attempt(path, attempt["id"], "failed", 5, {"global_step": None})
+    repair_bytes = path.read_bytes()
+    repair = train.read_json(path)
+    destination = tmp_path / "retry"
+    destination.mkdir()
+    (destination / "prior-training-ledger.json").write_bytes(original_bytes)
+    prior = destination / "prior-repair-ledger.json"
+    prior.write_bytes(repair_bytes)
+    monkeypatch.setattr(train, "RETRY30_PRIOR_LEDGER_SHA256", train.environment.digest(prior))
+    monkeypatch.setenv("PLANPROOF_TRAIN_EXECUTION_PROFILE", "retry30")
+    ledger = {**repair, "execution_profile": "retry30", "training_device_seconds_max": 3600,
+              "max_lifetime_attempts": 6, "max_attempts_per_task": 3, "other_development_device_seconds": 10656,
+              "attempts": [], "history": {"schema": "planproof-training-ledger-history-v2",
+                  "source_ledger_path": prior.name, "source_ledger_sha256": train.environment.digest(prior),
+                  "original_ledger_path": source.name, "original_ledger_sha256": train.environment.digest(source),
+                  "reserved_device_seconds": 12000, "attempts": repair["history"]["attempts"] + repair["attempts"]},
+              "accounting": {"basis": "closed_actual_allocation", "closed_actual_device_seconds": 10656,
+                  "historical_reserved_device_seconds": 12000, "released_unused_reservation": True,
+                  "historical_cost_already_in_global_actual": True,
+                  "owner_instruction": "okay, then go on and please try again",
+                  "authorization": "explicit_owner_retry30_after_four_failed_attempts",
+                  "attestation_source": "Synthetic root-attestation engineering fixture, not a real quota observation"}}
+    result = destination / "quota-ledger.json"
+    train.environment.dump(result, ledger)
+    return result, prior, repair_bytes, original_bytes
+
+
+def test_retry30_retains_four_failures_and_charges_closed_actual_once(tmp_path, monkeypatch):
+    path, prior, repair_bytes, original_bytes = retry_ledger_fixture(tmp_path, monkeypatch)
+    cfg = train.config("router")
+    assert (cfg["job_wall_seconds"], cfg["soft_training_seconds"], cfg["allocation_wall_seconds"]) == (660, 360, 900)
+    assert cfg["amp_initial_scale"] == 128 and cfg["warmup_steps"] == 6 and cfg["max_steps"] == 120
+    for task in ("router", "vision"):
+        attempt = train.reserve_attempt(path, task, ("e" if task == "router" else "f") * 64, 2)
+        assert attempt["reserved_device_seconds"] == 1800 and attempt["execution_profile"] == "retry30"
+        train.finish_attempt(path, attempt["id"], "failed", 5, {"global_step": None})
+    ledger = train.read_json(path)
+    assert len(ledger["history"]["attempts"]) == 4 and len(ledger["attempts"]) == 2
+    assert ledger["history"]["reserved_device_seconds"] == 12000
+    assert ledger["other_development_device_seconds"] + sum(row["reserved_device_seconds"] for row in ledger["attempts"]) == 14256
+    assert prior.read_bytes() == repair_bytes and (path.parent / "prior-training-ledger.json").read_bytes() == original_bytes
+    with pytest.raises(ValueError, match="two overall"):
+        train.reserve_attempt(path, "router", "9" * 64, 2)
+
+
+@pytest.mark.parametrize("change", ["raw", "rows", "low_actual", "double_accounting", "unauthorized", "over_budget"])
+def test_retry30_rejects_history_reset_or_unattested_accounting(tmp_path, monkeypatch, change):
+    path, prior, _, _ = retry_ledger_fixture(tmp_path, monkeypatch)
+    ledger = train.read_json(path)
+    if change == "raw":
+        prior.write_bytes(b"rewritten")
+    elif change == "rows":
+        ledger["history"]["attempts"].pop()
+    elif change == "low_actual":
+        ledger["accounting"]["closed_actual_device_seconds"] = ledger["other_development_device_seconds"] = 10655
+    elif change == "double_accounting":
+        ledger["other_development_device_seconds"] += 12000
+    elif change == "unauthorized":
+        ledger["accounting"]["released_unused_reservation"] = False
+    else:
+        ledger["accounting"]["closed_actual_device_seconds"] = ledger["other_development_device_seconds"] = 19000
+    train.environment.dump(path, ledger)
+    with pytest.raises(ValueError):
+        train.reserve_attempt(path, "router", "e" * 64, 2)
+
+
+def test_retry30_real_cpu_amp_state_api_preserves_nondefault_resume(monkeypatch):
+    torch = pytest.importorskip("torch")
+    monkeypatch.setenv("PLANPROOF_TRAIN_EXECUTION_PROFILE", "retry30")
+    result = train.cpu_amp_scale_fixture()
+    before = result["configuration"]["before"]
+    after = result["configuration"]["after"]
+    assert after == {**before, "scale": 128.0}
+    assert result["resumed_state"]["scale"] == 32 and result["resumed_state"]["_growth_tracker"] == 7
+    assert result["optimizer_steps"] == 0 and not result["cuda_initialized"]
+    disabled = torch.amp.GradScaler("cpu", enabled=False)
+    with pytest.raises(RuntimeError, match="fresh enabled scaler"):
+        train.configure_amp_initial_scale(disabled, train.config("router"))
+
+
 def test_token_report_counts_entire_untruncated_distribution():
     assert train.token_distribution([]) == {"count": 0}
     report = train.token_distribution(list(range(1, 101)))
@@ -783,10 +867,12 @@ def test_finite_gradient_diagnostic_retains_partially_missing_tensor_count():
     train.validate_gradient_inventory(report)
 
 
-def test_actual_random_peft_sft_constructor_restores_fp32_without_optimizer_steps():
+@pytest.mark.parametrize("profile", ["default", "retry30"])
+def test_actual_random_peft_sft_constructor_restores_fp32_without_optimizer_steps(monkeypatch, profile):
     pytest.importorskip("torch")
     pytest.importorskip("trl", minversion="1.15.0", reason="Actual pinned remote training environment required")
     pytest.importorskip("peft")
+    monkeypatch.setenv("PLANPROOF_TRAIN_EXECUTION_PROFILE", profile)
     report = train.cpu_peft_dtype_fixture()
     assert report["status"] == "passed" and report["optimizer_steps"] == 0
     assert not report["pretrained_base_loaded"] and not report["actual_quantization"]
@@ -797,3 +883,12 @@ def test_actual_random_peft_sft_constructor_restores_fp32_without_optimizer_step
     for case in report["cases"].values():
         assert case["global_step"] == 0 and case["optimizer_state_entries"] == 0
         assert case["dtype_audit"]["optimizer_parameter_admission"]["all_fp32"]
+    if profile == "retry30":
+        assert quantized["amp_initial_scale_configuration"]["after"]["scale"] == 128
+        resumed = report["cases"]["nonquantized_fp16_base"]["dtype_audit"]
+        assert resumed["amp_initial_scale_configuration"]["stage"] == "resume_constructor"
+        assert not resumed["amp_initial_scale_configuration"]["configured"]
+        assert resumed["resumed_amp_state"]["persisted_state_preserved"]
+        state = resumed["resumed_amp_state"]["state"]
+        assert state["scale"] == 32 and state["_growth_tracker"] == 7
+        assert state["growth_factor"] == 4 and state["backoff_factor"] == 0.25 and state["growth_interval"] == 123
