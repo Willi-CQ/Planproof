@@ -101,8 +101,13 @@ def cache_packet(tmp_path):
         assets.append(item)
         observed.append(item)
     pins={'runtime':{'commit':'b'*40,'prebuilt':{'tag':'b1','source_commit':'b'*40,'assets':assets}}}
-    with tarfile.open(cache/'runtime-source.tar','w',format=tarfile.PAX_FORMAT,pax_headers={'comment':'b'*40}):
-        pass
+    with tarfile.open(cache/'runtime-source.tar','w',format=tarfile.PAX_FORMAT,pax_headers={'comment':'b'*40}) as bundle:
+        # A global PAX header must precede a real source member. A header-only
+        # archive is not a valid stand-in for git archive and cannot be reopened.
+        raw=b'owned synthetic source; never executed'
+        member=tarfile.TarInfo('source.txt')
+        member.size=len(raw)
+        bundle.addfile(member,io.BytesIO(raw))
     receipt={'schema':'planproof-official-prebuilt-runtime-v1','status':'passed','source_commit':'b'*40,
              'assets':observed,'runtime_source_sha256':prebuilt.digest(cache/'runtime-source.tar'),
              'runtime_tree':prebuilt.runtime_tree(runtime),'runtime_build':{'server_sha256':prebuilt.digest(runtime/'llama-server')}}
