@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -151,3 +152,26 @@ def test_close_refuses_lost_duplicate_or_reordered_attempts(tmp_path):
         (tmp_path/'predictions.jsonl').write_text(''.join(json.dumps({'id':identity})+'\n' for identity in ids),encoding='utf-8')
         with pytest.raises(ValueError,match='exactly once'):
             evaluation.close_predictions(tmp_path,selected,hashlib.sha256(b'manifest').hexdigest())
+
+
+def test_supervisor_cancellation_stops_active_child_before_unwinding(tmp_path,monkeypatch):
+    events=[]
+
+    class Child:
+        pid=19431
+
+        def poll(self):
+            return None
+
+        def wait(self,timeout):
+            events.append(('wait',timeout))
+            if len(events)==1:
+                raise evaluation.EvaluationCancelled()
+            return -9
+
+    monkeypatch.setattr(evaluation.subprocess,'Popen',lambda *args,**kwargs:Child())
+    monkeypatch.setattr(evaluation.os,'killpg',lambda pid,signum:events.append(('kill',pid,signum)))
+    args=SimpleNamespace(data_root=tmp_path,serveralias='owned-test')
+    with pytest.raises(evaluation.EvaluationCancelled):
+        evaluation.run_attempt({'id':'owned','source_sha256':'owned-source'},args,tmp_path/'selection.json',tmp_path)
+    assert events==[('wait',evaluation.CASE_TIMEOUT),('kill',19431,evaluation.signal.SIGKILL),('wait',10)]

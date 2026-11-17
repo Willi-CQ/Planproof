@@ -29,6 +29,14 @@ CASE_TIMEOUT=150
 AREA_TOLERANCE=.02
 
 
+class EvaluationCancelled(BaseException):
+    """Unwind the active owned child before an external supervisor stops us."""
+
+
+def cancelled(*unused):
+    raise EvaluationCancelled()
+
+
 def utc():
     return datetime.now(timezone.utc).isoformat()
 
@@ -236,6 +244,14 @@ def run_attempt(case,args,selection,out):
             process.wait(timeout=10)
             return {'id':case['id'],'source_sha256':case['source_sha256'],'status':'timeout',
                     'error_type':'CaseProcessDeadline','seconds':round(time.monotonic()-started,3),'hosted_calls':0}
+        except BaseException:
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid,signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait(timeout=10)
+            raise
     if target.is_file():
         record=json.loads(target.read_text(encoding='utf-8'))
         if record.get('id')!=case['id'] or record.get('source_sha256')!=case['source_sha256']:
@@ -399,7 +415,7 @@ def run(args):
         receipt.update(status='completed' if smoke['status']=='passed' else 'adapter_gate_failed',
                        synthetic_reference_matches=score['reference_matches'],case_count=len(selected),
                        full_case_inference_performed=smoke['status']=='passed')
-    except Exception as exc:
+    except BaseException as exc:
         receipt.update(status='failed',error_type=type(exc).__name__)
     finally:
         receipt['finished_at']=utc()
@@ -419,6 +435,8 @@ def main():
     for name in ('selection','case-id','case-output'):
         parser.add_argument('--'+name)
     args=parser.parse_args()
+    if os.name=='posix':
+        signal.signal(signal.SIGTERM,cancelled)
     if args.child:
         child_case(args)
     elif not args.out:
