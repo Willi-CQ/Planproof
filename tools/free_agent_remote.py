@@ -126,11 +126,7 @@ def cpu_prepare(out, receipt):
 
 
 def cpu_wheels(out, receipt):
-    """Retain the already generated/hash-bound data while fixing package gates."""
-    from tools.free_agent_gpu import mounted
-    data = mounted("free-agent-results/owned-data")
-    receipt["retained_owned_manifest_sha256"] = digest(data / "manifest.json")
-    shutil.copytree(data, out / "owned-data")
+    """Reproduce frozen owned data; failed Kaggle outputs cannot be mounted."""
     python = python311(out)
     (ROOT / ".artifacts").mkdir(exist_ok=True)
     receipt["render_font"] = prepare_font(out)
@@ -142,6 +138,13 @@ def cpu_wheels(out, receipt):
     receipt["steps"]["new_tool_checks"] = command(
         [python, "-m", "pytest", *tests, "-q", "--tb=short", "--basetemp=/tmp/planproof-free-pytest"],
         out / "tool-tests.log", timeout=600)
+    receipt["steps"]["owned_data"] = command(
+        [python, "tools/free_agent_data.py", "--output", out / "owned-data", "--variants", "24",
+         "--router-train", "3000", "--vision-train", "800"], out / "data.log", timeout=600)
+    receipt["owned_manifest_sha256"] = digest(out / "owned-data/manifest.json")
+    receipt["prior_owned_manifest_sha256"] = "dec0a911f1a220f58943c503716d15e55ac9654ae55b6100875a114e5658d914"
+    if receipt["owned_manifest_sha256"] != receipt["prior_owned_manifest_sha256"]:
+        raise RuntimeError("Reproduced owned data changed; inspect before model admission")
     receipt["steps"]["dependency_lock"] = command(
         [python, "tools/free_agent_environment.py", "resolve", "--out", out / "training-environment"],
         out / "training-resolution.log", timeout=900)
