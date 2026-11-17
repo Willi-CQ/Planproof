@@ -10,7 +10,7 @@ import pytest
 
 from agent_profile import OPEN,QUALIFIED,active_profile
 from gemini_transport import ProviderFailure,ResilientGeminiTransport,RetryPolicy,response_candidate
-from open_model_transport import OpenModelBackend,OpenModelTransport,bridge_response,local_endpoint,settings,wire_messages,wire_tools
+from open_model_transport import OpenModelBackend,OpenModelTransport,bridge_response,configured_thinking,local_endpoint,settings,wire_messages,wire_tools
 from question_agent import AgentRequest,agent_instruction,declaration,declarations
 
 
@@ -49,6 +49,24 @@ def test_settings_require_explicit_endpoint_and_model_without_credential_fallbac
     monkeypatch.setenv('PLANPROOF_OPEN_MODEL','planproof-open')
     assert settings()==('http://127.0.0.1:8080/v1','planproof-open')
     assert local_endpoint('http://[::1]:8080/v1/')=='http://[::1]:8080/v1'
+
+
+def test_conductor_thinking_default_and_explicit_runtime_adaptation_are_strict(monkeypatch):
+    monkeypatch.delenv('PLANPROOF_OPEN_ENABLE_THINKING',raising=False)
+    assert configured_thinking() is True
+    transport=OpenModelTransport('http://127.0.0.1:8080/v1','owned',instruction='Preserve full host tools')
+    assert transport.generation_profile()['enable_thinking'] is True
+    transport.close()
+    monkeypatch.setenv('PLANPROOF_OPEN_ENABLE_THINKING','false')
+    transport=OpenModelTransport('http://127.0.0.1:8080/v1','owned',instruction='Preserve full host tools')
+    profile=transport.generation_profile()
+    assert profile['enable_thinking'] is False and profile['temperature']==.7 and profile['top_p']==.8
+    assert transport.policy.attempt_seconds==35 and transport.policy.turn_seconds==70
+    transport.close()
+    for invalid in ('yes','0','disabled',''):
+        monkeypatch.setenv('PLANPROOF_OPEN_ENABLE_THINKING',invalid)
+        with pytest.raises(ValueError,match='true or false'):
+            OpenModelTransport('http://127.0.0.1:8080/v1','owned',instruction='Preserve full host tools')
 
 
 def test_native_tools_preserve_exact_host_schema_and_unicode_arguments():
@@ -200,6 +218,23 @@ def test_explicit_gpu_output_cap_applies_to_conductor_and_specialist(monkeypatch
     monkeypatch.setenv('PLANPROOF_OPEN_MAX_TOKENS','0')
     with pytest.raises(ValueError,match='token cap'):
         OpenModelTransport('http://127.0.0.1:8097/v1','synthetic',instruction='Instruction')
+
+
+def test_nonthinking_runtime_profile_preserves_native_tools_and_output_cap(monkeypatch):
+    monkeypatch.setenv('PLANPROOF_OPEN_ENABLE_THINKING','false')
+    monkeypatch.setenv('PLANPROOF_OPEN_MAX_TOKENS','1024')
+    received=[]
+    def handler(request):
+        received.append(json.loads(request.content))
+        return httpx.Response(200,json=native('read_label',{'label':'Owned source'}))
+    install_http(monkeypatch,handler)
+    transport=OpenModelTransport('http://127.0.0.1:8098/v1','synthetic',instruction='Unchanged host instruction')
+    answer=response_candidate(transport.generate([],menu()))
+    assert answer.content.parts[0].function_call.args['label']=='Owned source'
+    assert received[0]['chat_template_kwargs']=={'enable_thinking':False}
+    assert received[0]['tools']==wire_tools(menu()) and received[0]['max_tokens']==1024
+    assert received[0]['messages'][0]['content']=='Unchanged host instruction'
+    assert transport.events[0]['enable_thinking'] is False
 
 
 def test_specialist_rejects_external_image_url_before_http():

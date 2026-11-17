@@ -177,6 +177,7 @@ def run(out):
         'qualified':False,'paid_spend_eur':0,'training_performed':False,'final_sources_opened':False,
         'allocated_devices_charged':2,'soft_wall_cap_seconds':WALL_CAP,'models':[],'steps':{},
         'protocol':{'families':list(FAMILIES),'context_tokens':16384,'max_output_tokens':1024,
+                    'variant':'v2-nonthinking-hardware-adaptation','conductor_enable_thinking':False,
                     'interactive_seconds':120,'limit_per_family':6,'split':evaluation.SPLIT,
                     'gpu_layers_requested':99,'automatic_cpu_fit_allowed':False,'cuda_rebuild_allowed':False}}
     stop=threading.Event()
@@ -260,11 +261,13 @@ def run(out):
                 row['gpu_after_load']=gpu_snapshot()
                 driver=family_out/'driver-receipt.json'
                 dump(driver,{'runtime':runtime,'model':model_proof,'server':row['server'],'offload':row['offload'],
-                    'hardware':hardware,'context_tokens':16384,'max_output_tokens':1024,'qualified':False})
+                    'hardware':hardware,'context_tokens':16384,'max_output_tokens':1024,'qualified':False,
+                    'protocol_variant':'v2-nonthinking-hardware-adaptation','conductor_enable_thinking':False})
                 env={**os.environ,'PYTHONPATH':os.pathsep.join((str(ROOT),str(ROOT/'backend'),str(ROOT/'feedback/src'))),
                     'PLANPROOF_AGENT_PROFILE':'open-agent','PLANPROOF_SCENE_OFFLINE':'true',
                     'PLANPROOF_OPEN_BASE_URL':'http://127.0.0.1:8080/v1','PLANPROOF_OPEN_MODEL':family,
                     'PLANPROOF_OPEN_MODEL_FAMILY':family,'PLANPROOF_OPEN_MAX_TOKENS':'1024',
+                    'PLANPROOF_OPEN_ENABLE_THINKING':'false',
                     'PLANPROOF_OPEN_DRIVER_RECEIPT':str(driver),'OMP_NUM_THREADS':'2','OPENBLAS_NUM_THREADS':'2',
                     'MKL_NUM_THREADS':'2','CUDA_VISIBLE_DEVICES':''}
                 row['phase']='evaluate'

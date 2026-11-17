@@ -355,6 +355,7 @@ def score_closed(root,manifest,out,selected):
 def run(args):
     guarded_remote()
     source=imports()
+    from open_model_transport import configured_thinking
     root=Path(args.data_root).resolve()
     manifest_path=source_path(root,args.manifest)
     manifest_hash=digest(manifest_path)
@@ -379,7 +380,8 @@ def run(args):
         'training':False,'paid_calls':0,'new_paid_eur':0,'final_sources_opened':False,
         'server_alias':args.serveralias,'precision':'Q4_K_M (driver must verify actual pinned files)',
         'policy':{'agent_profile':'open-agent','mode':'auto','host_interactive_seconds':120,
-                  'case_process_seconds':CASE_TIMEOUT,'max_output_tokens':1024,'full_host_tools_preserved':True},
+                  'case_process_seconds':CASE_TIMEOUT,'max_output_tokens':1024,'full_host_tools_preserved':True,
+                  'conductor_enable_thinking':configured_thinking()},
         'algorithm_availability':algorithm_availability(),
         'source_hashes':{name:digest(source/'backend'/name) for name in ('open_model_transport.py','question_agent.py','agent_pipeline.py','agent_profile.py')},
         'python_version':sys.version,'input_manifest_sha256':manifest_hash,

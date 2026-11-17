@@ -30,6 +30,14 @@ _gates={}
 _lock=threading.Lock()
 
 
+def configured_thinking():
+    """Explicit local-provider runtime adaptation; existing default stays true."""
+    value=os.getenv('PLANPROOF_OPEN_ENABLE_THINKING','true').strip().lower()
+    if value not in ('true','false'):
+        raise ValueError('PLANPROOF_OPEN_ENABLE_THINKING must be true or false')
+    return value=='true'
+
+
 def failure(code,category='client_error',retryable=False,**fields):
     return ProviderFailure({'error_code':code,'category':category,'retryable':retryable,**fields})
 
@@ -269,11 +277,11 @@ class OpenModelTransport(ResilientGeminiTransport):
     """Use the original bounded transport/host state machine with loopback I/O."""
     is_local=True
 
-    def __init__(self,endpoint,model,*,instruction,policy=None,enable_thinking=True):
+    def __init__(self,endpoint,model,*,instruction,policy=None,enable_thinking=None):
         self.endpoint=local_endpoint(endpoint)
         if not isinstance(model,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_./:-]{0,119}',model):
             raise ValueError('An explicit served open model alias is required')
-        self.enable_thinking=bool(enable_thinking)
+        self.enable_thinking=configured_thinking() if enable_thinking is None else bool(enable_thinking)
         try:
             self.max_tokens=int(os.getenv('PLANPROOF_OPEN_MAX_TOKENS','8192'))
         except ValueError:
