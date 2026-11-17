@@ -1,5 +1,6 @@
 """Engineering fixtures only. Generated reviewer/source records never qualify data."""
 from copy import deepcopy
+import hashlib
 import json
 
 import pytest
@@ -7,7 +8,7 @@ import pytest
 from tools.qualification.cli import main, merge_reviews, require_remote
 from tools.qualification.evaluator import evaluate, numeric, score_answer, timing_checks, validate_attempts
 from tools.qualification.records import (
-    ANNOTATION_SCHEMA, canonical_hash, file_hash, label_binding, load_spec,
+    ANNOTATION_SCHEMA, canonical_hash, decoded_image_hash, file_hash, label_binding, load_spec,
 )
 from tools.qualification.review import build_review, report
 from tools.qualification.workflow import (
@@ -119,7 +120,60 @@ def test_exclusions_reject_prior_use_across_any_identity(tmp_path, field):
 def test_legacy_consumed_manifest_is_normalized():
     result = exclusions_from({"prior_v2": {"group_ids": ["old"]}, "native_pdf_sha256": ["hash"],
                               "native_dxf_sha256": ["twin"], "raster_drawing_ids": ["drawing"]})
-    assert result == {"group_ids": {"old"}, "drawing_ids": {"drawing"}, "source_sha256": {"hash", "twin"}}
+    assert result == {"group_ids": {"old"}, "drawing_ids": {"drawing"}, "source_sha256": {"hash", "twin"}, "decoded_sha256": set()}
+
+
+def test_reencoded_raster_is_excluded_by_historical_decoded_identity(tmp_path):
+    from PIL import Image
+    from PIL.PngImagePlugin import PngInfo
+    original = tmp_path / "original-consumed.png"
+    picture = Image.new("RGB", (7, 5), "white")
+    picture.putpixel((2, 3), (1, 2, 3))
+    picture.save(original, compress_level=0)
+    historical = hashlib.sha256(str(picture.size).encode() + picture.convert("RGB").tobytes()).hexdigest()
+    assert decoded_image_hash(original) == historical
+    case = fixture_case(tmp_path)
+    metadata = PngInfo()
+    metadata.add_text("Comment", "Re-encoded alias with new filename and unrelated group metadata")
+    alias = tmp_path / case["source_path"]
+    picture.save(alias, pnginfo=metadata, compress_level=9)
+    case["source_sha256"] = file_hash(alias)
+    assert file_hash(original) != case["source_sha256"]
+    assert decoded_image_hash(alias) == historical
+    result = validate_manifest(manifest([case]), load_spec(), source_root=tmp_path,
+                               exclusions={"prior_v2": {"decoded_sha256": [historical]}})
+    assert not result["valid"]
+    assert "decoded raster pixels" in " ".join(result["problems"])
+    assert result["stats"]["decoded_rasters_checked"] == 1
+
+
+def test_required_pixel_audit_fails_closed_on_undecodable_raster(tmp_path):
+    case = fixture_case(tmp_path)  # Deliberately invalid PNG bytes.
+    result = validate_manifest(manifest([case]), load_spec(), source_root=tmp_path,
+                               exclusions={"decoded_sha256": ["a" * 64]})
+    assert not result["valid"]
+    assert "Cannot establish raster decoded identity" in " ".join(result["problems"])
+
+
+def test_pixel_aliases_cannot_inflate_distinct_drawings_across_groups(tmp_path):
+    from PIL import Image
+    cases = [fixture_case(tmp_path, index) for index in range(2)]
+    for case in cases:
+        Image.new("RGB", (4, 3), "white").save(tmp_path / case["source_path"])
+        case["source_sha256"] = file_hash(tmp_path / case["source_path"])
+    result = validate_manifest(manifest(cases), load_spec(), source_root=tmp_path,
+                               exclusions={"decoded_sha256": ["a" * 64]})
+    assert not result["valid"]
+    assert "aliases cross" in " ".join(result["problems"])
+    assert result["stats"]["distinct_source_pages"] == 1
+
+
+def test_decoded_identity_keeps_original_dimensions(tmp_path):
+    from PIL import Image
+    first, second = tmp_path / "shape-a.png", tmp_path / "shape-b.png"
+    Image.new("RGB", (3, 4), "white").save(first)
+    Image.new("RGB", (2, 6), "white").save(second)
+    assert decoded_image_hash(first) != decoded_image_hash(second)
 
 
 def test_source_file_changes_and_path_traversal_are_rejected(tmp_path):

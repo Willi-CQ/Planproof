@@ -39,6 +39,20 @@ def file_hash(path):
     return result.hexdigest()
 
 
+def decoded_image_hash(path):
+    """Match the historical pixel identity, independent of file re-encoding.
+
+    Do not EXIF-transpose, resize, normalize or use rendered thumbnails here:
+    the consumed/training receipts hash the decoded original size and RGB bytes.
+    """
+    try:
+        from PIL import Image
+        with Image.open(path) as image:
+            return hashlib.sha256(str(image.size).encode() + image.convert("RGB").tobytes()).hexdigest()
+    except Exception as exc:
+        raise ValueError("Raster decoded identity could not be established") from exc
+
+
 def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8-sig"), parse_constant=lambda value: invalid("Nonfinite JSON: " + value))
 

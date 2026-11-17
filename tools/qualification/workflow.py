@@ -7,19 +7,20 @@ from pathlib import Path
 
 from .records import (
     ANNOTATION_SCHEMA, FAMILIES, MANIFEST_SCHEMA, PUBLIC_CASE_FIELDS,
-    REQUIRED_CASE_FIELDS, TRACKS, canonical_hash, case_map, file_hash, human,
+    REQUIRED_CASE_FIELDS, TRACKS, canonical_hash, case_map, decoded_image_hash, file_hash, human,
     invalid, is_number, label_binding, sha, source_path, write_json,
 )
 
 
 def exclusions_from(value):
-    result = {"group_ids": set(), "drawing_ids": set(), "source_sha256": set()}
+    result = {"group_ids": set(), "drawing_ids": set(), "source_sha256": set(), "decoded_sha256": set()}
     aliases = {
         "group_ids": "group_ids", "native_building_groups": "group_ids",
         "drawing_ids": "drawing_ids", "raster_drawing_ids": "drawing_ids",
         "native_drawing_paths": "drawing_ids", "input_sha256": "source_sha256",
         "source_sha256": "source_sha256", "raster_input_sha256": "source_sha256",
         "native_pdf_sha256": "source_sha256", "native_dxf_sha256": "source_sha256",
+        "decoded_sha256": "decoded_sha256", "raster_decoded_sha256": "decoded_sha256",
     }
     def collect(item):
         if not isinstance(item, dict):
@@ -71,6 +72,9 @@ def validate_manifest(manifest, spec, *, source_root=None, exclusions=None, fina
     omitted = exclusions_from(exclusions or {})
     drawings = {}
     group_by_source = {}
+    decoded_cache = {}
+    decoded_groups = {}
+    semantic_sources = set()
     for index, case in enumerate(cases):
         prefix = str(case.get("id", index)) + ": "
         require(REQUIRED_CASE_FIELDS <= set(case), prefix + "Missing public fields")
@@ -90,14 +94,30 @@ def validate_manifest(manifest, spec, *, source_root=None, exclusions=None, fina
         drawings[drawing] = binding
         require(binding not in group_by_source or group_by_source[binding] == case.get("group_id"), prefix + "Source/page aliases cross groups")
         group_by_source[binding] = case.get("group_id")
+        semantic_binding = ("raw", *binding)
         companions = case.get("companions", [])
         require(isinstance(companions, list), prefix + "Companions must be a list")
         require(manifest.get("input_track") != "single_file" or not companions, prefix + "Single-file track cannot receive siblings")
         if source_root and REQUIRED_CASE_FIELDS <= set(case):
             try:
-                require(file_hash(source_path(case, source_root)) == case["source_sha256"], prefix + "Source bytes changed")
+                path = source_path(case, source_root)
+                require(file_hash(path) == case["source_sha256"], prefix + "Source bytes changed")
+                if omitted["decoded_sha256"] and path.suffix.lower() in {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}:
+                    try:
+                        cache_key = str(path)
+                        if cache_key not in decoded_cache:
+                            decoded_cache[cache_key] = decoded_image_hash(path)
+                        decoded = decoded_cache[cache_key]
+                        require(decoded not in omitted["decoded_sha256"], prefix + "Previously used/trained decoded raster pixels")
+                        require(decoded not in decoded_groups or decoded_groups[decoded] == case["group_id"],
+                                prefix + "Re-encoded raster aliases cross building/source groups")
+                        decoded_groups[decoded] = case["group_id"]
+                        semantic_binding = ("decoded", decoded)
+                    except ValueError:
+                        problems.append(prefix + "Cannot establish raster decoded identity for required exclusion audit")
             except (ValueError, OSError):
                 problems.append(prefix + "Unsafe or missing source file")
+        semantic_sources.add(semantic_binding)
         for companion in companions if isinstance(companions, list) else []:
             require(isinstance(companion, dict), prefix + "Invalid companion")
             if not isinstance(companion, dict):
@@ -107,9 +127,15 @@ def validate_manifest(manifest, spec, *, source_root=None, exclusions=None, fina
             require(companion.get("source_sha256") not in omitted["source_sha256"], prefix + "Previously used companion")
             if source_root:
                 try:
-                    require(file_hash(source_path(companion, source_root)) == companion["source_sha256"], prefix + "Companion changed")
+                    path = source_path(companion, source_root)
+                    require(file_hash(path) == companion["source_sha256"], prefix + "Companion changed")
+                    if omitted["decoded_sha256"] and path.suffix.lower() in {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}:
+                        cache_key = str(path)
+                        if cache_key not in decoded_cache:
+                            decoded_cache[cache_key] = decoded_image_hash(path)
+                        require(decoded_cache[cache_key] not in omitted["decoded_sha256"], prefix + "Previously used/trained companion raster pixels")
                 except (ValueError, OSError, KeyError):
-                    problems.append(prefix + "Unsafe or missing companion")
+                    problems.append(prefix + "Unsafe/missing companion or unavailable required decoded identity")
         if final:
             freshness = case.get("freshness", {})
             require(freshness.get("known_training_excluded") is True and freshness.get("prior_use_excluded") is True
@@ -125,7 +151,8 @@ def validate_manifest(manifest, spec, *, source_root=None, exclusions=None, fina
     counts = Counter(c.get("family") for c in cases)
     groups = Counter(c.get("group_id") for c in cases)
     stats = {"questions": len(cases), "groups": len(groups), "drawings": len(drawings),
-             "distinct_source_pages": len(group_by_source), "families": dict(counts),
+             "distinct_source_pages": len(semantic_sources), "families": dict(counts),
+             "decoded_rasters_checked": len(decoded_cache),
              "languages": dict(Counter(c.get("language") for c in cases)),
              "real_world": sum(c.get("real_world") is True for c in cases)}
     if final:
