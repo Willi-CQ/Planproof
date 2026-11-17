@@ -87,6 +87,33 @@ def test_all_supported_iso_paper_formats_use_physical_media_box(paper, size):
     assert room.quantities['m2'] == pytest.approx(200 * 150 * (50 * .0254 / 72) ** 2, rel=1e-6)
 
 
+@pytest.mark.parametrize('declaration,paper,size,denominator', [
+    ('Scale 1:200 (A4)', 'A4', (210, 297), 200),
+    ('Massstab 1:50 (A2)', 'A2', (420, 594), 50),
+])
+def test_labelled_scale_parenthesis_is_explicit_paper_declaration(declaration, paper, size, denominator):
+    result = build_scene(scaled_pdf(scale=declaration, paper=None, size=size), 0, recipe())
+    room = next(fact for fact in result.objects if fact.category == 'room')
+    anchor = next(fact for fact in result.objects if fact.category == 'scale_anchor')
+    assert room.quantities['m2'] == pytest.approx(200 * 150 * (denominator * .0254 / 72) ** 2, rel=1e-6)
+    assert anchor.attributes['paper_format'] == paper
+    assert anchor.attributes['paper_text_id'] == anchor.attributes['scale_text_id']
+
+
+@pytest.mark.parametrize('scale,paper,reason', [
+    ('Scale 1:100 (A4)', None, 'declared_paper_media_box_mismatch'),
+    ('Scale 1:100 (A3)', 'Format A4', 'missing_or_ambiguous_paper_declaration'),
+    ('Scale 1:100 (A3)', 'Format A3', 'missing_or_ambiguous_paper_declaration'),
+    ('Scale 1:100 (A3) (A4)', None, 'missing_or_ambiguous_paper_declaration'),
+    ('Scale 1:100 A3', None, 'missing_or_ambiguous_paper_declaration'),
+    ('Scale 1:100 (A3) NTS', None, 'not_to_scale_disclaimer'),
+])
+def test_scale_parenthesis_does_not_relax_paper_or_uniqueness_guards(scale, paper, reason):
+    result = build_scene(scaled_pdf(scale=scale, paper=paper), 0, recipe())
+    assert not any(fact.quantities for fact in result.objects if fact.category == 'room')
+    assert any(reason in warning for warning in result.warnings)
+
+
 @pytest.mark.parametrize('options,reason', [
     ({'paper': 'Format A4'}, 'declared_paper_media_box_mismatch'),
     ({'paper': 'A3'}, 'missing_or_ambiguous_paper_declaration'),

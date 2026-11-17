@@ -21,6 +21,7 @@ PAPER_TOLERANCE_MM = 1.0  # Fixed exporter rounding allowance, not a calibration
 SCALE = re.compile(r'\b(?:scale|massstab|maßstab|echelle|échelle|mittakaava)\s*[:=]?\s*1\s*:\s*([0-9]+(?:[.,][0-9]+)?)\b', re.I)
 RATIO = re.compile(r'(?<![\d.,])1\s*:\s*([0-9]+(?:[.,][0-9]+)?)\b')
 PAPER = re.compile(r'\b(?:paper(?:\s+size)?|format|papierformat|papier|sheet(?:\s+size)?|formaatti|arkkikoko)\s*[:=]?\s*(A[0-5])\b', re.I)
+PAREN_PAPER = re.compile(r'\s*\(\s*(A[0-5])\s*\)', re.I)
 NTS = re.compile(r'\b(?:n\.?\s*t\.?\s*s\.?|not\s+to\s+scale|do\s+not\s+scale|nicht\s+ma[ßs]+st[aä]blich|nicht\s+im\s+ma[ßs]+stab|sans\s+[eé]chelle|hors\s+[eé]chelle|ei\s+mittakaavassa)\b', re.I)
 BOUNDARIES = {'explicit closed PDF path', 'closed face from explicit PDF line segments',
               'Explicit enclosing path split at complete PDF wall segments'}
@@ -45,7 +46,12 @@ def declared_scale_areas(page, scene, spans):
     if not scales:
         return
     ratios = [match for fact in eligible for match in RATIO.finditer(_text(fact))]
-    papers = [(fact, match) for fact in eligible for match in PAPER.finditer(_text(fact))]
+    papers = [(fact, match[1]) for fact in eligible for match in PAPER.finditer(_text(fact))]
+    for fact, scale_match in scales:
+        position = scale_match.end()
+        while (paper_match := PAREN_PAPER.match(_text(fact), position)) is not None:
+            papers.append((fact, paper_match[1]))
+            position = paper_match.end()
     if any(NTS.search(_text(fact)) for fact in eligible):
         _warning(scene, 'not_to_scale_disclaimer')
         return
@@ -56,9 +62,9 @@ def declared_scale_areas(page, scene, spans):
         _warning(scene, 'missing_or_ambiguous_paper_declaration')
         return
     scale_text, scale_match = scales[0]
-    paper_text, paper_match = papers[0]
+    paper_text, paper_declaration = papers[0]
     denominator = float(scale_match[1].replace(',', '.'))
-    paper_format = paper_match[1].upper()
+    paper_format = paper_declaration.upper()
     if not math.isfinite(denominator) or denominator <= 0:
         _warning(scene, 'invalid_scale_denominator')
         return
