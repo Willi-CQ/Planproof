@@ -50,8 +50,10 @@ def specialist_service():
 
 
 def ask(document_id, page, request, *, observer=None):
-    from agent_profile import SCENE, active_profile
+    from agent_profile import OPEN, SCENE, active_profile
     from planproof_feedback.offline import offline_enabled
+    if active_profile()==OPEN:
+        return ask_open_model(document_id,page,request,observer=observer)
     if active_profile()==SCENE and offline_enabled():
         from scene_agent import answer_scene
         # No direct/visual request can escape the local-only provider boundary.
@@ -105,7 +107,38 @@ def ask(document_id, page, request, *, observer=None):
         transport.close()
 
 
+def ask_open_model(document_id,page,request,*,observer=None):
+    """Explicit free local profile; never initializes hosted settings/services."""
+    if not request.allow_open_model:
+        return {'status':'not_authorized','answer':None,'canonical_citations':[],
+                'error_code':'open_model_permission_required','hosted_calls':0}
+    from open_model_transport import OpenModelTransport,settings,specialist_service as local_specialist
+    from question_agent import AgentBudget,DrawingAgent,agent_instruction
+    try:
+        endpoint,model=settings()
+        transport=OpenModelTransport(endpoint,model,instruction=agent_instruction(request.mode!='direct'))
+    except (ValueError,OSError):
+        return {'status':'not_configured','answer':None,'canonical_citations':[],
+                'error_code':'open_model_configuration_required','hosted_calls':0}
+    request_id=uuid4().hex
+    root=Path(os.getenv('PLANPROOF_AGENT_TRACE_ROOT',str(Path(__file__).resolve().parents[1]/'.artifacts/open-agent/questions')))
+    # Historical permission names select host tool roles here, not paid providers.
+    # The only specialist factory supplied below is the loopback visual backend.
+    local_request=request.model_copy(update={'allow_gemini':False,'allow_nemotron':request.mode!='direct'})
+    try:
+        result=DrawingAgent(page,local_request,transport,lambda:get_job(document_id,page,timeout=.25),
+                            lambda:local_specialist(transport),out=root/(request_id+'.json'),observer=observer,
+                            budget=AgentBudget.interactive(),require_specialist=True).run()
+        return {**result,'request_id':request_id}
+    finally:
+        transport.close()
+
+
 def reason(document_id, page, request):
+    from agent_profile import OPEN,active_profile
+    if active_profile()==OPEN:
+        return {'status':'not_authorized','answer':None,'canonical_citations':[],
+                'error_code':'open_model_profile_requires_full_agent_ask','hosted_calls':0}
     job = get_job(document_id, page)
     common = {
         "stage": "algorithms_then_nemotron",

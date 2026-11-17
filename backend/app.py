@@ -319,9 +319,18 @@ def get_page_frame(document_id: str) -> PageFrame:
 
 @app.get("/api/v1/agent")
 def question_agent_status():
-    from agent_profile import active_profile
+    from agent_profile import OPEN,active_profile
 
     profile = active_profile()
+    if profile==OPEN:
+        from open_model_transport import settings as open_settings
+        try:
+            _,model=open_settings()
+            return {'configured':True,'model':model,'connection_verified':False,'agent_profile':profile,
+                    'provider':'open-model-loopback','hosted_calls':0}
+        except (ValueError,OSError):
+            return {'configured':False,'model':None,'connection_verified':False,'agent_profile':profile,
+                    'provider':'open-model-loopback','hosted_calls':0}
     from planproof_feedback.offline import offline_enabled
     if profile=='scene-v1' and offline_enabled():
         return {'configured':True,'model':'Local ONNX + native PDF','connection_verified':False,'agent_profile':profile,'offline':True}

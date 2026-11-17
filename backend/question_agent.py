@@ -24,7 +24,7 @@ from gemini_transport import (
     response_candidate,
 )
 from algorithm_jobs import AlgorithmPending
-from agent_profile import CANDIDATE, QUALIFIED, candidate_enabled, tool_schema
+from agent_profile import CANDIDATE, OPEN, QUALIFIED, candidate_enabled, tool_schema
 from native_text import search_lines
 from vector_regions import VectorAreaRequest, locate_regions, measure_regions
 from token_recovery import compact_observations, select_detail_images
@@ -179,6 +179,7 @@ class AgentRequest(BaseModel):
     mode: Literal["auto", "visual_only", "direct"] = "auto"
     allow_gemini: bool = False
     allow_nemotron: bool = False
+    allow_open_model: bool = False
 
 
 class Citation(BaseModel):
@@ -468,6 +469,7 @@ class DrawingAgent:
         inspection_policy=None,
     ):
         self.page, self.request, self.transport = page, request, transport
+        self.open_model = getattr(transport,'is_local',False) is True
         self.algorithm_factory, self.specialist_factory = (
             algorithm_factory,
             specialist_factory,
@@ -1525,7 +1527,8 @@ class DrawingAgent:
                     "question": self.request.question,
                     "source_raster_sha256": self.page.raster_sha256,
                     "tool_trace": self.tool_log,
-                    "gemini_calls": self.calls,
+                    "gemini_calls": [] if self.open_model else self.calls,
+                    **({'open_model_calls':self.calls,'hosted_calls':0} if self.open_model else {}),
                     "images": [i.metadata for i in self.images.values()],
                     "provider_attempts": self.transport.events
                     if isinstance(self.transport, ResilientGeminiTransport)
@@ -1776,10 +1779,10 @@ class DrawingAgent:
                 )
             try:
                 self.observe(
-                    "gemini",
+                    "open_model" if self.open_model else "gemini",
                     "running",
                     phase=phase,
-                    summary="Gemini is examining the available evidence.",
+                    summary="The open model is examining the available evidence." if self.open_model else "Gemini is examining the available evidence.",
                 )
                 response = self.transport.generate(
                     history,
@@ -1808,12 +1811,12 @@ class DrawingAgent:
                     else 3,
                 )
                 candidate = response_candidate(response)
-                self.observe("gemini", "completed", phase=phase)
+                self.observe("open_model" if self.open_model else "gemini", "completed", phase=phase)
             except Exception as exc:
                 # No provider bodies, request headers or secret-bearing exception strings.
                 self.last_failure = failure_info(exc)
                 self.observe(
-                    "gemini",
+                    "open_model" if self.open_model else "gemini",
                     "unavailable",
                     phase=phase,
                     category=self.last_failure.get("category"),
@@ -2100,15 +2103,17 @@ class DrawingAgent:
             "canonical_citations": canonical_citations(
                 answer["citations"], list(self.images.values())
             ),
-            "stage": "gemini_question_agent",
+            "stage": "open_model_question_agent" if self.open_model else "gemini_question_agent",
             "mode": self.request.mode,
             "stop_reason": stop,
             "algorithm_used": self.algorithm_delivered,
             "algorithm_executed": self.job is not None,
             "algorithm_registry": self.algorithm_registry,
-            "agent_profile": CANDIDATE if self.accuracy_candidate else QUALIFIED,
+            "agent_profile": OPEN if self.open_model else CANDIDATE if self.accuracy_candidate else QUALIFIED,
             **({"task_scope": self.task_scope} if self.accuracy_candidate else {}),
-            "nemotron_calls": self.nemotron_calls,
+            "nemotron_calls": 0 if self.open_model else self.nemotron_calls,
+            **({'open_specialist_calls':self.nemotron_calls,'open_model_calls':self.calls,'hosted_calls':0,
+                'open_specialist_attempts':self.transport.specialist_events} if self.open_model else {}),
             "delegation": {
                 "required": self.require_specialist,
                 "inspected_image_ids": sorted(self.inspected_images),
@@ -2119,7 +2124,7 @@ class DrawingAgent:
             },
             "reflection_calls": self.reflection_count,
             "tool_trace": self.tool_log,
-            "gemini_calls": self.calls,
+            "gemini_calls": [] if self.open_model else self.calls,
             "images": [i.metadata for i in self.images.values()],
             "seconds": round(time.monotonic() - started, 3),
             "latency_budget": {
