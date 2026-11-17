@@ -10,7 +10,7 @@ import pytest
 from tools.qualification.records import PUBLIC_CASE_FIELDS
 from tools.qualification_extend_sources import (
     Assets, FILE_LIMIT, QUESTION_FIELDS, RANGE_BUDGET, REFERENCE_SHA256,
-    bounded_member, copy_base, describe_pack, digest, guard, inventory, new_case,
+    audit_base_collisions, bounded_member, copy_base, describe_pack, digest, guard, inventory, new_case,
     project_question, read_projection, read_reference, reference_member_choice,
     relative_name, reserved_group_aliases, source_groups,
 )
@@ -125,6 +125,7 @@ def test_case_type_provenance_and_unknown_review_stay_explicit(tmp_path):
     row = {"path": "data/a.pdf", "question": "What is the printed area?", "type": "area", "unit": "m2"}
     case = new_case(row, (tmp_path / "a.pdf", "a" * 64, "sources/a.pdf"), helper, "new-group")
     assert case["question_type"] == "area" and "question_type" in PUBLIC_CASE_FIELDS
+    assert case["style"] == "pdf_unknown"
     assert not case["freshness"]["known_training_excluded"] and not case["rights"]["reviewed"]
     assert "expected" not in case and "answer" not in case and "annotation" not in case
 
@@ -146,6 +147,34 @@ def test_actual_plan_names_and_nested_project_sheets_reserve_base_aliases():
     blocked = reserved_group_aliases(packs, exclusions, helper)
     assert source_groups(sibling, helper)[0] in blocked
     assert source_groups("data/opening_design/CTR/Prints/sheet-B.pdf", helper)[0] in blocked
+
+
+def test_inherited_floor_collision_removes_only_nonfinal_case(tmp_path):
+    helper = SimpleNamespace(group=lambda path: "drawing:" + path)
+    common = {"source_path": "sources/a.pdf"}
+    original = {**common, "id": "preserve-final", "drawing_id": "data/ifc_models/house_plan-01-ground.pdf",
+                "source_sha256": "a" * 64, "group_id": "old-raw-final-group"}
+    sibling = {**common, "id": "leaked-validation", "drawing_id": "data/ifc_models/house_plan-02-upper.pdf",
+               "source_sha256": "b" * 64, "group_id": "old-other-floor-group"}
+    packs = {"final": {"cases": [original]}, "validation": {"cases": [sibling]}, "development": {"cases": []}}
+    audit = audit_base_collisions(packs, helper, tmp_path, lambda path: "unused")
+    assert packs["final"]["cases"] == [original]
+    assert packs["validation"]["cases"] == []
+    assert audit["removed_nonfinal_cases"][0]["case_id"] == "leaked-validation"
+    assert audit["canonical_group_stats"]["final"]["canonical_groups"] == 1
+
+
+def test_new_alias_claims_are_checked_even_for_cached_preloads(tmp_path):
+    asset = tmp_path / "alias.png"
+    asset.write_bytes(b"fixture-only pixels are stubbed")
+    cache = Assets(None, {}, SimpleNamespace(), {"source_sha256": set(), "decoded_sha256": set()},
+                   tmp_path, tmp_path, lambda path: "same-decoded-pixels")
+    first = (asset, "a" * 64, "sources/a.png")
+    reencoded = (asset, "b" * 64, "sources/b.png")
+    assert cache.claim(first, "validation", "one-group")
+    assert cache.claim(first, "validation", "one-group")
+    assert not cache.claim(reencoded, "development", "another-group")
+    assert cache.skipped["new_source_alias_already_claimed"] == 1
 
 
 def test_copying_base_preserves_original_final_case_ids_and_sources(tmp_path):

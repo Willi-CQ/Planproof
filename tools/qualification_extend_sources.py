@@ -208,6 +208,7 @@ class Assets:
         self.cache = {}
         self.skipped = Counter()
         self.exhausted = False
+        self.claimed_identities = {}
 
     def load(self, path):
         if path in self.cache:
@@ -257,6 +258,19 @@ class Assets:
         return relative
 
 
+    def claim(self, asset, split, group_id):
+        identities = [("raw", asset[1])]
+        if asset[0].suffix.lower() in RASTERS:
+            identities.append(("decoded", self.decoded_hash(asset[0])))
+        owner = (split, group_id)
+        if any(identity in self.claimed_identities and self.claimed_identities[identity] != owner for identity in identities):
+            self.skipped["new_source_alias_already_claimed"] += 1
+            return False
+        for identity in identities:
+            self.claimed_identities[identity] = owner
+        return True
+
+
 def source_groups(path, helper):
     ordinary = helper.group(path)
     stem = PurePosixPath(path).stem
@@ -286,6 +300,33 @@ def reserved_group_aliases(packs, exclusions, helper):
         blocked.add(canonical)
     blocked.update(case["group_id"] for pack in packs.values() for case in pack["cases"])
     return blocked
+
+
+def audit_base_collisions(packs, helper, output, decoded_hash):
+    """Final sources win; retain every final row but remove leaked dev/val rows."""
+    owners, removed, canonical_stats = {}, [], {}
+    for split in ("final", "validation", "development"):
+        kept = []
+        counts = Counter()
+        for case in packs[split]["cases"]:
+            canonical = source_groups(case["drawing_id"], helper)[0]
+            identities = [("group", canonical), ("raw", case["source_sha256"])]
+            if PurePosixPath(case["source_path"]).suffix.lower() in RASTERS:
+                identities.append(("decoded", decoded_hash(output / case["source_path"])))
+            conflicts = {owners[identity] for identity in identities if identity in owners and owners[identity] != split}
+            if conflicts and split != "final":
+                removed.append({"case_id": case["id"], "split": split, "canonical_group": canonical,
+                                "reserved_by": sorted(conflicts), "reason": "Inherited source/building alias crosses split"})
+                continue
+            kept.append(case)
+            counts[canonical] += 1
+            for identity in identities:
+                owners[identity] = split
+        packs[split]["cases"] = kept
+        canonical_stats[split] = {"canonical_groups": len(counts), "maximum_cases_per_canonical_group": max(counts.values(), default=0),
+                                  "groups_above_three_cases": {key: value for key, value in counts.items() if value > 3}}
+    return {"removed_nonfinal_cases": removed, "canonical_group_stats": canonical_stats,
+            "original_final_rows_preserved": True, "final_overfull_groups_require_review_reallocation": bool(canonical_stats["final"]["groups_above_three_cases"])}
 
 
 def copy_base(base, output):
@@ -336,7 +377,7 @@ def new_case(row, asset, helper, group_id):
             "drawing_id": row["path"], "source_sha256": raw_hash, "source_path": relative,
             "page_index": 0, "family": helper.family(row), "language": row.get("language", helper.language(row["question"])),
             "question_type": row["type"],
-            "style": "vector_pdf" if row["path"].endswith(".pdf") else "raster_plan", "real_world": True,
+            "style": "pdf_unknown" if row["path"].endswith(".pdf") else "raster_plan", "real_world": True,
             "question": row["question"], "unit": row.get("unit"),
             "freshness": {"known_training_excluded": False, "prior_use_excluded": True,
                           "evidence": "Known group/raw/decoded exclusions applied; independent source/pretraining audit pending"},
@@ -362,15 +403,17 @@ def describe_pack(manifest, spec):
 
 
 def extend(packs, rows, members, assets, output, helper, exclusions, spec):
+    original_reserved = reserved_group_aliases(packs, exclusions, helper)
+    inherited = audit_base_collisions(packs, helper, output, assets.decoded_hash)
     assets.exclusions["source_sha256"].update(c["source_sha256"] for pack in packs.values() for c in pack["cases"])
     for pack in packs.values():
         for case in pack["cases"]:
             if PurePosixPath(case["source_path"]).suffix.lower() in RASTERS:
                 assets.exclusions["decoded_sha256"].add(assets.decoded_hash(output / case["source_path"]))
-    blocked = reserved_group_aliases(packs, exclusions, helper)
+    blocked = original_reserved
     all_ids = {c["id"] for pack in packs.values() for c in pack["cases"]}
     final = packs["final"]["cases"]
-    final_groups = Counter(c["group_id"] for c in final)
+    final_groups = Counter(source_groups(c["drawing_id"], helper)[0] for c in final)
     final_missing_text = max(0, QUOTAS["final"]["text"] - sum(c["family"] == "text" for c in final))
     needed_new_drawings = max(0, spec["minimum_drawings"] - len({c["drawing_id"] for c in final}))
     existing_text_allowance = max(0, final_missing_text - needed_new_drawings)
@@ -381,7 +424,8 @@ def extend(packs, rows, members, assets, output, helper, exclusions, spec):
     for case in list(final):
         if final_authored >= existing_text_allowance:
             break
-        if (not case["source_path"].lower().endswith(".pdf") or final_groups[case["group_id"]] >= 3
+        canonical = source_groups(case["drawing_id"], helper)[0]
+        if (not case["source_path"].lower().endswith(".pdf") or final_groups[canonical] >= 3
                 or case["source_path"] in seen_final_paths):
             continue
         seen_final_paths.add(case["source_path"])
@@ -397,7 +441,7 @@ def extend(packs, rows, members, assets, output, helper, exclusions, spec):
             continue
         final.append(candidate)
         all_ids.add(candidate["id"])
-        final_groups[case["group_id"]] += 1
+        final_groups[canonical] += 1
         final_authored += 1
     pools = defaultdict(list)
     eligible_pdf_paths = set()
@@ -465,6 +509,8 @@ def extend(packs, rows, members, assets, output, helper, exclusions, spec):
                     asset = assets.load(row["path"])
                     if not asset:
                         continue
+                    if not assets.claim(asset, split, group_id):
+                        continue
                     assets.retain(asset)
                     cases.append(new_case(row, asset, helper, group_id))
                     all_ids.add(identifier)
@@ -477,6 +523,12 @@ def extend(packs, rows, members, assets, output, helper, exclusions, spec):
         print(json.dumps({"phase": "source_extension_split", "split": split,
                           **describe_pack(packs[split], spec)}, ensure_ascii=False), flush=True)
     return {**{split: describe_pack(pack, spec) for split, pack in packs.items()},
+            "inherited_split_audit": inherited,
+            "canonical_group_stats_after_extension": {
+                split: {"canonical_groups": len(Counter(source_groups(c["drawing_id"], helper)[0] for c in pack["cases"])),
+                        "minimum_canonical_group_deficit": max(0, {"development": 60, "validation": 30, "final": 60}[split] - len({source_groups(c["drawing_id"], helper)[0] for c in pack["cases"]})),
+                        "maximum_cases_per_canonical_group": max(Counter(source_groups(c["drawing_id"], helper)[0] for c in pack["cases"]).values(), default=0)}
+                for split, pack in packs.items()},
             "transcription_source_budget": {"existing_final_proposals_added": final_authored,
                                              "new_pdf_attempts": attempted_text, "new_text_proposals": authored,
                                              "range_bytes": authoring_downloaded,
@@ -544,6 +596,10 @@ def main(argv=None):
             with tempfile.TemporaryDirectory(prefix="qualification-extension-cache-") as scratch:
                 assets = Assets(archive, members, remote, exclusions, scratch, args.out, decoded_image_hash)
                 receipt.update(extend(packs, rows, members, assets, args.out, helper, exclusions, load_spec()))
+                selected_assets = {(args.out / case["source_path"]).resolve() for pack in packs.values() for case in pack["cases"]}
+                for path in (args.out / "sources").iterdir():
+                    if path.is_file() and path.resolve() not in selected_assets:
+                        path.unlink()
                 receipt["source_filter_skips"] = dict(assets.skipped)
                 receipt["range_budget_exhausted"] = assets.exhausted
             receipt["range_downloaded_bytes"] = remote.downloaded
