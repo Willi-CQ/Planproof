@@ -218,6 +218,8 @@ def retained_reservation(ledger_path, task, elapsed, status, proof_hash, *, prof
                'allocated_gpus': 2, 'reserved_device_seconds': limits['reservation'], 'elapsed_wall_seconds': elapsed,
                'status': status, 'attempts_retained_regardless_success': True,
                'driver_admission_completed': False}
+        if profile == 'repair40':
+            row['execution_profile'] = profile
         attempts.append(row)
     else:
         row = matching[0]

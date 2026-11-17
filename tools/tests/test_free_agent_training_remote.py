@@ -156,6 +156,34 @@ def test_repair40_retains_both_new_failures_and_refuses_history_tamper(tmp_path,
         remote.retained_reservation(path, 'router', 51, 'failed', 'a' * 64, profile='repair40')
 
 
+def test_repair40_outer_failure_remains_compatible_with_real_driver_second_admission(tmp_path, monkeypatch):
+    from tools import free_agent_train as driver
+    monkeypatch.setenv(remote.PROFILE_ENV, 'repair40')
+    prior = fixture_prior_ledger(tmp_path, monkeypatch)
+    monkeypatch.setattr(driver, 'REPAIR40_PRIOR_LEDGER_SHA256', remote.digest(prior))
+    (tmp_path / 'prior-training-ledger.json').write_bytes(prior.read_bytes())
+    ledger_path = tmp_path / 'ledger.json'
+    remote.dump(ledger_path, remote.initial_ledger(
+        {'free_quota_verified': True, 'other_development_device_seconds': 7300,
+         'quota_observed_at': '2026-11-17T22:00:00+00:00'},
+        profile='repair40', prior_training_ledger=prior))
+    # Router fails before reserve_attempt; wrapper must retain its reservation
+    # in a format the actual vision driver accepts, without refunding it.
+    fallback = remote.retained_reservation(ledger_path, 'router', 10, 'failed', 'a' * 64, profile='repair40')
+    assert fallback['execution_profile'] == 'repair40' and fallback['driver_admission_completed'] is False
+    vision = driver.reserve_attempt(ledger_path, 'vision', 'b' * 64, 2)
+    assert vision['execution_profile'] == 'repair40' and vision['reserved_device_seconds'] == 2400
+    driver.finish_attempt(ledger_path, vision['id'], 'failed', 5, {'global_step': None})
+    remote.retained_reservation(ledger_path, 'vision', 6, 'failed', 'b' * 64, profile='repair40')
+    result = json.loads(ledger_path.read_text())
+    assert len(result['attempts']) == 2 and len(result['history']['attempts']) == 2
+    assert sum(row['reserved_device_seconds'] for row in result['attempts']) == 4800
+    assert result['history']['attempts'] == json.loads(prior.read_text())['attempts']
+    assert (tmp_path / 'prior-training-ledger.json').read_bytes() == prior.read_bytes()
+    with pytest.raises(ValueError, match='At most one'):
+        driver.reserve_attempt(ledger_path, 'router', 'c' * 64, 2)
+
+
 def test_repair40_requires_profile_bound_cpu_admission_before_any_model_stage(tmp_path, monkeypatch):
     from tools.free_agent_train import config, identity
     monkeypatch.setenv(remote.PROFILE_ENV, 'repair40')
