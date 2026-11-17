@@ -3,6 +3,7 @@ import json
 import atexit
 from pathlib import Path
 import queue
+import re
 import shutil
 import subprocess
 import threading
@@ -27,6 +28,11 @@ def inspect_capsule(directory):
     if not isinstance(receipt.get('files'),dict) or not receipt['files']:
         raise ValueError('Compiler capsule has no pinned files')
     for relative,expected in receipt['files'].items():
+        if not isinstance(relative,str) or not isinstance(expected,str) or not re.fullmatch(r'[a-f0-9]{64}',expected):
+            raise ValueError('Compiler capsule has malformed hash records')
+        relative_path=Path(relative)
+        if relative_path.is_absolute() or '..' in relative_path.parts:
+            raise ValueError('Compiler capsule file paths must stay relative')
         target=(root/relative).resolve()
         if root not in target.parents or digest(target)!=expected:
             raise ValueError('Compiler capsule hash mismatch')
@@ -38,13 +44,15 @@ def inspect_capsule(directory):
             raise ValueError('Compiler worker hash mismatch')
         runtime=Path(receipt.get('runtime_module','')).resolve()
         package=runtime.parent.parent/'package.json'
-        if not runtime.is_file() or not package.is_file():
+        if runtime.name!='index.js' or runtime.parent.name!='dist' or runtime.parent.parent.name!='node-llama-cpp' or not runtime.is_file() or not package.is_file():
             raise ValueError('Install the pinned node-llama-cpp runtime before using this capsule')
         metadata=json.loads(package.read_text())
         if metadata.get('name')!='node-llama-cpp' or metadata.get('version')!='3.22.3':
             raise ValueError('Compiler runtime must be node-llama-cpp 3.22.3')
         if receipt.get('runtime_entry_sha256')!=digest(runtime):
             raise ValueError('Compiler runtime entry hash mismatch')
+        if receipt.get('runtime_package_sha256')!=digest(package):
+            raise ValueError('Compiler runtime package metadata hash mismatch')
     return receipt
 
 
@@ -64,6 +72,7 @@ def prepare_blueline_capsule(model,destination,runtime_module):
              'worker_sha256':digest(Path(__file__).with_name('scene_gguf_worker.mjs')),
              'files':{target.name:BLUELINE_MODEL_SHA256},'model':target.name,
              'runtime_module':str(runtime_module),'runtime_entry_sha256':digest(runtime_module),
+             'runtime_package_sha256':digest(runtime_module.parent.parent/'package.json'),
              'source_revision':'e021f772a83b468796a64ae7e31c9979f9c9be7c',
              'source':'https://huggingface.co/NiceK1/blueline-interpreter-functiongemma-270m',
              'terms':'Gemma terms; upstream card specifies non-commercial provenance',

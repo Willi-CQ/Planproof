@@ -35,6 +35,8 @@ NOUN=re.compile(r'(?<![\w])(?:'+'|'.join(re.escape(a) for a in sorted(REVERSE,ke
 COUNT_START=re.compile(r'^(?:how many|count(?: all| the)?|number of|wie viele|zähle(?: alle)?|kuinka monta|laske|combien de)\s+')
 EXCLUSION=re.compile(r'\b(?:excluding|except|not counting|without|ohne|ausgenommen|sans|hors|lukuun ottamatta)\b')
 SCOPE_WORDS=re.compile(r'\b(?:apartment|wohnung|appartement|room|raum|pièce|huone|floor|storey|étage|geschoss)\s+(?:[a-z]?\d|["\'])|\b(?:in|inside|within|dans|im|in der)\s+(?:the\s+)?(?:room|raum|pièce|huone|apartment|wohnung|kitchen|bedroom|bathroom)\b')
+UNRESOLVED_CONDITION=re.compile(
+    r'\b(?:that|which|whose|with|where|facing|face|north|south|east|west|only|fewer|less|more|than|versus|vs|compare|labelled|labeled|named|called|group|zone|wing|section|level|between|before|after|above|below|under|over|near|next|except|other|at least|at most|größer|kleiner|weniger|mehr|als|mit|nur|gruppe|bereich|qui|que|dont|avec|seulement|moins|plus|groupe|zone|vain|jotka|joissa|joiden|enemmän|vähemmän|ryhmä)\b')
 SAFE_TAIL=re.compile(r'^(?:(?:are|is|there|shown|drawn|visible|depicted|on|in|this|the|floor|plan|floorplan|drawing|page|sind|auf|diesem|dem|grundriss|dargestellt|eingezeichnet|gezeichnet|pohjapiirustukseen|pohjapiirustuksessa|on|piirretty|sont|dessinés|dessinées|représentés|représentées|sur|ce|d\'étage|y|a-t-il)\s*)*$')
 
 
@@ -118,6 +120,12 @@ def count_plan(question,scene,unit=None):
         label=labelled[1]
         body=body[:labelled.start()]+body[labelled.end():]
     matches=list(NOUN.finditer(body))
+    # Two recognized nouns are a union only when explicitly coordinated. The
+    # preposition in "doors in the kitchen" cannot become door+kitchen counts.
+    for left,right in zip(matches,matches[1:]):
+        connector=body[left.end():right.start()].strip()
+        if connector not in ('and','or','und','oder','ja','tai','et','ou',',','&','/'):
+            return None
     categories=list(dict.fromkeys(REVERSE[m[0]] for m in matches))
     remainder=NOUN.sub(' ',body)
     # Only explicit conjunctions and harmless rendering words may remain.
@@ -183,10 +191,10 @@ def guard_plan(question,scene,plan,unit=None):
     """Reject known semantic mismatches; schema validity alone is insufficient."""
     plan=QueryPlan.model_validate(plan.model_dump() if isinstance(plan,QueryPlan) else plan)
     normalized=normalize(question)
-    if any(q.operation=='count' for q in plan.queries.values()):
+    if plan.unit=='count':
         # These conditions require explicit source predicates which this compact
         # adapter does not implement. Reject in every wording, not only how-many.
-        unresolved=EXCLUSION.search(normalized) or SCOPE_WORDS.search(normalized) or re.search(
+        unresolved=EXCLUSION.search(normalized) or SCOPE_WORDS.search(normalized) or UNRESOLVED_CONDITION.search(normalized) or re.search(
             r'\b(?:main|entrance|front|leaf|leaves|largest|smallest|upstairs|downstairs|outdoor|indoor|fire doors|external|internal|red|blue|green|wide|narrow|at least|at most|wider|taller|higher|lower|entire building|whole building|entire project|whole project)\b',normalized)
         independent=count_plan(question,scene,unit)
         if unresolved and independent is None:

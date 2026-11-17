@@ -181,6 +181,18 @@ def execute(scene, plan, user_assumptions=None, user_assumption_units=None):
         if (query.selection.within or query.selection.exclude_within) and any(o.category == query.selection.category and o.parent is None for o in scene.objects):
             raise MissingEvidence("Unassigned objects may belong to the requested scope")
         evidence = {o.id for o in objects}
+        # Scope is part of the proof, including a zero result. A fixture's box
+        # alone does not demonstrate which room/apartment was searched or omitted.
+        for selection in (query.selection,query.other if query.operation=='compare' else None):
+            if selection is None:
+                continue
+            scope_ids=([selection.within] if selection.within else [])+selection.exclude_within
+            for identifier in scope_ids:
+                scope=next((o for o in scene.objects if o.id==identifier),None)
+                if scope is None:
+                    raise MissingEvidence('The requested scope is not recorded on this drawing')
+                evidence.add(scope.id)
+                evidence.update(scope.evidence_ids)
         for obj in objects:
             evidence.update(obj.evidence_ids)
             methods.add(obj.method)

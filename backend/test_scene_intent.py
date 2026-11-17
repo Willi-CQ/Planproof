@@ -50,10 +50,24 @@ def test_scoped_exclusion_is_executed_and_unknown_scope_never_drops():
     assert plan is not None
     assert next(iter(plan.queries.values())).selection.exclude_within==['r2']
     assert execute(scene,plan)['value']==1
+    assert 'r2' in execute(scene,plan)['object_ids']
     assert count_plan('Count doors excluding in room 99',scene) is None
     scene.objects.append(Fact(id='unassigned',category='door',bbox=[1,1,2,2],reader='simulated',method='detected'))
     with pytest.raises(MissingEvidence,match='Unassigned'):
         execute(scene,plan)
+
+
+def test_scoped_zero_count_cites_the_selected_scope():
+    scene=facts()
+    plan=count_plan('Count windows in room 2.10',scene)
+    result=execute(scene,plan)
+    assert result['value']==0
+    assert 'r2' in result['object_ids']
+    assert 'r2' in result['steps'][0]['object_ids']
+    missing_other=QueryPlan.model_validate({'queries':{'q':{'operation':'compare','selection':{'category':'door'},
+                     'other':{'category':'window','within':'unknown'}}},'unit':'count'})
+    with pytest.raises(MissingEvidence,match='scope'):
+        execute(scene,missing_other)
 
 
 @pytest.mark.parametrize('question',[
@@ -65,6 +79,8 @@ def test_scoped_exclusion_is_executed_and_unknown_scope_never_drops():
     'How many doors excluding balcony doors are shown?',
     'How many doors (only the red ones) are there?',
     'How many windows at least one metre wide are shown?',
+    'How many kitchen doors are shown?',
+    'How many bathroom windows are shown?',
 ])
 def test_unknown_conditions_never_get_reduced_to_whole_page(question):
     scene=facts()
@@ -107,6 +123,19 @@ def test_gguf_call_translation_preserves_original_operation_boundary():
         translate_raster_call({**raster_call(),'answer':10},'Count windows',scene)
     with pytest.raises(ValueError):
         translate_raster_call(raster_call(targets=['floor']),'How many floors does the entire building have?',scene)
+
+
+@pytest.mark.parametrize('question',[
+    'How many windows that face north are shown?',
+    'Could you count only windows in Group B?',
+    'How many fewer windows than doors are shown?',
+    'How many windows with broken glass are shown?',
+    'Comptez les fenêtres du groupe B',
+    'Wie viele Fenster mit Oberlicht sind dargestellt?',
+])
+def test_model_cannot_discard_relative_comparative_or_named_group_conditions(question):
+    with pytest.raises(ValueError,match='conditions'):
+        translate_raster_call(raster_call(),question,facts())
 
 
 def test_gguf_request_uses_native_turn_tokens_and_original_raster_schema_order():
@@ -163,3 +192,18 @@ def test_gguf_capsule_rejects_wrong_weights_before_importing_a_runtime(tmp_path)
     (tmp_path/'capsule.json').write_text(json.dumps(receipt))
     with pytest.raises(ValueError,match='Unpinned'):
         inspect_capsule(tmp_path)
+
+
+def test_capsule_paths_cannot_pin_outside_source_files(tmp_path):
+    from scene_local_compiler import inspect_capsule
+    from scene_readers import digest
+    import scene_query
+    root=tmp_path/'capsule'
+    root.mkdir()
+    outside=tmp_path/'outside'
+    outside.write_text('outside the capsule')
+    receipt={'task':'drawing-query-plan-v1','contract_sha256':digest(scene_query.__file__),
+             'files':{'../outside':digest(outside)}}
+    (root/'capsule.json').write_text(json.dumps(receipt))
+    with pytest.raises(ValueError,match='relative'):
+        inspect_capsule(root)
