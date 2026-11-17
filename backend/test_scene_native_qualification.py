@@ -181,6 +181,7 @@ def test_native_words_preserve_tight_region_reading_across_same_baseline_gaps_an
     calculation = execute(result, plan)
     assert calculation['value'] == '2.09' and other.id not in calculation['object_ids']
     assert execute(result, numbered_area('2.09'))['value'] == 12.5
+    assert any(fact.category == 'text' and fact.label == '12.5 m2' for fact in result.objects)
     assert next(row for row in result.coverage if row.category == 'text_word').status == 'partial'
     assert result.source_sha256 == page.source_sha256
 

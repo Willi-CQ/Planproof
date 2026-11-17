@@ -53,6 +53,15 @@ def _word_lines(page, chars, matrix, direction, size, raster):
     return words
 
 
+def _oriented_bounds(bounds, direction):
+    dx, dy = direction
+    x0, y0, x1, y1 = bounds
+    corners = ((x0, y0), (x0, y1), (x1, y0), (x1, y1))
+    along = [x * dx + y * dy for x, y in corners]
+    normal = [-x * dy + y * dx for x, y in corners]
+    return [min(along), min(normal), max(along), max(normal)]
+
+
 def _quantity_lines(page, lines):
     """Join only spatially adjacent numeric/unit glyph spans, not room prose."""
     used, result = set(), []
@@ -65,7 +74,9 @@ def _quantity_lines(page, lines):
         if not number and not squared:
             continue
         bounds = [v * (page.width if i % 2 == 0 else page.height) / 1000 for i, v in enumerate(line['bbox'])]
-        height = bounds[3] - bounds[1]
+        direction = line.get('direction', (1, 0))
+        oriented = _oriented_bounds(bounds, direction)
+        height = oriented[3] - oriented[1]
         choices = []
         for other_index, other in enumerate(lines):
             if other_index == index or other_index in used:
@@ -75,13 +86,17 @@ def _quantity_lines(page, lines):
                 continue
             if squared and unit != '2':
                 continue
+            other_direction = other.get('direction', (1, 0))
+            if sum(first * second for first, second in zip(direction, other_direction)) < .99:
+                continue  # Numeric/unit text must share the same reading direction.
             target = [v * (page.width if i % 2 == 0 else page.height) / 1000 for i, v in enumerate(other['bbox'])]
-            gap = target[0] - bounds[2]
-            overlap = min(target[3], bounds[3]) - max(target[1], bounds[1])
-            minimum_height = min(height, target[3] - target[1])
+            target_oriented = _oriented_bounds(target, direction)
+            gap = target_oriented[0] - oriented[2]
+            overlap = min(target_oriented[3], oriented[3]) - max(target_oriented[1], oriented[1])
+            minimum_height = min(height, target_oriented[3] - target_oriented[1])
             if not -height * .1 <= gap <= height * .8 or overlap < minimum_height * .25:
                 continue
-            if squared and (target[1] + target[3]) / 2 >= (bounds[1] + bounds[3]) / 2 - height * .1:
+            if squared and (target_oriented[1] + target_oriented[3]) / 2 >= (oriented[1] + oriented[3]) / 2 - height * .1:
                 continue
             choices.append((other_index, other, target, unit))
         if len(choices) != 1:
@@ -124,6 +139,12 @@ def visible_lines(page):
             # A trace span can cross several text baselines (e.g. Kitchen\n24m2).
             # Preserve baselines before associating room labels and measurements.
             dx,dy=span.get('dir',(1,0))
+            origin = pymupdf.Point(0, 0) * matrix
+            endpoint = pymupdf.Point(dx, dy) * matrix
+            length = math.hypot(endpoint.x - origin.x, endpoint.y - origin.y)
+            if not math.isfinite(length) or length <= 0:
+                continue
+            canonical_direction = [(endpoint.x - origin.x) / length, (endpoint.y - origin.y) / length]
             groups={}
             for char in span['chars']:
                 if char[0] >= 0:
@@ -158,6 +179,7 @@ def visible_lines(page):
                         continue  # White-on-white and other flat, invisible text.
                     lines.append({"text": text[:1000], "bbox": [v * 1000 / (page.width if i % 2 == 0 else page.height) for i, v in enumerate(box)],
                                   "visible": True, 'words': _word_lines(page, chars, matrix, (dx, dy), size, raster),
+                                  'direction': canonical_direction,
                                   'text_truncated': len(text) > 1000,
                                   'source_clipped': not (0 <= rect.x0 < rect.x1 <= page.width and 0 <= rect.y0 < rect.y1 <= page.height)})
         # Rendering modes can duplicate text, including separate fill/stroke
