@@ -90,6 +90,20 @@ or tools. These synthetic evaluation keys are harness-only, not production
 final keys. Pages include a source-visible text legend defining stylized symbols
 and explicitly limiting counts to room symbols, so the oracle is observable.
 
+Answer-blind `evaluation_inputs/{split}.jsonl` is named by
+manifest.evaluation_input_paths. Only id, group_id, scene_family, split, language,
+question, requested kind/unit and source_path/source_sha256 appear. Request kind
+is count/measure_area/read_text, including unknown-scope count requests; expected
+abstention is never disclosed. The evaluator consumes these files first and
+may join the separate expected files only after closing/hash-binding predictions.
+
+Identical isolated glyph/label crops can occur on different complete source
+pages. Before visual subset selection, the generator excludes exact PNG-hash
+collisions from later split projections; it never moves a group or relaxes the
+trainer's crop-hash safeguard. Exclusion counts remain in the manifest, original
+audit images remain available, and replacement examples come from the remaining
+unique source-bound crop pool. Insufficient requested train counts fail closed.
+
 Admission must verify all file hashes, source/spec bindings, exact tool schema,
 target schema, assistant/target equality, unique IDs, whole-family and raw-source
 disjointness, allowed labels/languages/rights, and count/box consistency before

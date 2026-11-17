@@ -156,6 +156,16 @@ def test_build_manifests_bind_all_streams_sources_and_draft_admission(tmp_path, 
     assert any(row['expected']['abstain'] for row in evaluation)
     assert any(row['expected']['unit'] == 'm2' and not row['expected']['abstain'] for row in evaluation)
     assert all('source_facts' not in row and 'target' not in row for row in evaluation)
+    inputs = [json.loads(line) for line in (output / manifest['evaluation_input_paths']['training_source_test']).read_text(encoding='utf-8').splitlines()]
+    assert {row['id'] for row in inputs} == {row['id'] for row in evaluation}
+    assert all(set(row) == {'id', 'group_id', 'scene_family', 'split', 'language', 'question', 'kind', 'unit', 'source_path', 'source_sha256'} for row in inputs)
+    assert next(row for row in inputs if row['id'].endswith('-en-q7'))['kind'] == 'count'
+    image_owners = {}
+    for split in data.SPLITS:
+        rows = [json.loads(line) for line in (output / 'vision' / (split + '.jsonl')).read_text(encoding='utf-8').splitlines()]
+        for row in rows:
+            identity = manifest['files'][row['images'][0]]
+            assert image_owners.setdefault(identity, split) == split
     with pytest.raises(ValueError, match='overwrite'):
         data.build(output, variants=1, router_train=8, vision_train=8, font_path=FONT)
 
@@ -173,3 +183,20 @@ def test_rendered_source_spec_hash_changes_when_observation_is_tampered(tmp_path
     assert data.digest(spec) != original
     font = ImageFont.truetype(str(FONT), 16)
     assert font.getbbox('Küche')[2] > 0
+
+
+def test_cross_split_crop_collision_exclusion_preserves_original_families_and_refills(tmp_path):
+    for name, body in [('train.png', b'IDENTICAL'), ('validation-collision.png', b'IDENTICAL'),
+                       ('validation-unique.png', b'UNIQUE-VAL'), ('test-collision.png', b'UNIQUE-VAL'), ('test-unique.png', b'UNIQUE-TEST')]:
+        (tmp_path / name).write_bytes(body)
+    streams = {'train': [{'id': 't', 'group_id': 'train-family', 'images': ['train.png']}],
+               'training_source_validation': [{'id': 'collision-v', 'group_id': 'validation-family', 'images': ['validation-collision.png']},
+                                              {'id': 'v', 'group_id': 'validation-family', 'images': ['validation-unique.png']}],
+               'training_source_test': [{'id': 'collision-s', 'group_id': 'test-family', 'images': ['test-collision.png']},
+                                        {'id': 's', 'group_id': 'test-family', 'images': ['test-unique.png']}]}
+    report = data.deduplicate_visual_splits(streams, tmp_path)
+    assert [row['id'] for row in streams['training_source_validation']] == ['v']
+    assert [row['id'] for row in streams['training_source_test']] == ['s']
+    assert streams['training_source_validation'][0]['group_id'] == 'validation-family'
+    assert report['training_source_validation']['excluded_cross_split_crop_duplicates'] == 1
+    assert report['training_source_test']['excluded_cross_split_crop_duplicates'] == 1

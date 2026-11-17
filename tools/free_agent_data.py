@@ -337,6 +337,36 @@ def evaluation_record(record):
                      'abstain': oracle['expected_abstention']}}
 
 
+def evaluation_input(record):
+    """Answer-blind source/question projection; kind describes the request only."""
+    basis = record['target']['quantity_basis']
+    category = record['target']['scope'].get('category')
+    return {key: record[key] for key in ('id', 'group_id', 'scene_family', 'split', 'language', 'question')} | {
+        'kind': 'measure_area' if basis else 'read_text' if category == 'text' else 'count',
+        'unit': 'm2' if basis else 'text' if category == 'text' else 'count',
+        'source_path': record['provenance']['source_path'], 'source_sha256': record['provenance']['source_sha256']}
+
+
+def deduplicate_visual_splits(streams, output):
+    """Exclude exact crop duplicates across splits without moving source families."""
+    owners, hashes, counts = {}, {}, {}
+    for split in SPLITS:
+        admitted = []
+        for row in streams[split]:
+            image = row['images'][0]
+            if image not in hashes:
+                hashes[image] = digest((output / image).read_bytes())
+            image_hash = hashes[image]
+            if image_hash in owners and owners[image_hash] != split:
+                continue
+            owners[image_hash] = split
+            admitted.append(row)
+        counts[split] = {'candidate_rows': len(streams[split]), 'excluded_cross_split_crop_duplicates': len(streams[split]) - len(admitted),
+                         'remaining_rows_before_cap': len(admitted)}
+        streams[split] = admitted
+    return counts
+
+
 def vision_records(spec, image, relative, output, source_provenance):
     candidates = []
     rooms = [row for row in spec['objects'] if row['category'] == 'room'][:2]
@@ -454,6 +484,7 @@ def build(output, *, variants=24, router_train=3000, vision_train=800, font_path
                     if admitted:
                         router[spec['split']].append(projected_router(record))
             vision[spec['split']].extend(vision_records(spec, image, relative, output, proof))
+    visual_deduplication = deduplicate_visual_splits(vision, output)
     # Stable hash selection avoids lexicographic family/language truncation.
     summaries = {}
     for split in SPLITS:
@@ -467,6 +498,8 @@ def build(output, *, variants=24, router_train=3000, vision_train=800, font_path
         write_jsonl(output / 'vision' / (split + '.jsonl'), vision[split])
         evaluation = [evaluation_record(row) for row in canonical_rows if row['split'] == split and row['label_status'] == 'executable_gold']
         write_jsonl(output / 'evaluation' / (split + '.jsonl'), evaluation)
+        write_jsonl(output / 'evaluation_inputs' / (split + '.jsonl'),
+                    [evaluation_input(row) for row in canonical_rows if row['split'] == split and row['label_status'] == 'executable_gold'])
         summaries[split] = {'router': len(router[split]), 'vision': len(vision[split]),
                             'groups': sorted({row['group_id'] for row in canonical_rows if row['split'] == split})}
     # Canonical records retain audit-only scene/oracle data; trainer reads only
@@ -482,6 +515,8 @@ def build(output, *, variants=24, router_train=3000, vision_train=800, font_path
                 'rights_declaration': RIGHTS, 'review_status': 'synthetic_oracle', 'split_summaries': summaries,
                 'admitted_languages': ['en', 'de'], 'draft_languages': ['fi', 'fr'],
                 'evaluation_paths': {split: 'evaluation/' + split + '.jsonl' for split in SPLITS},
+                'evaluation_input_paths': {split: 'evaluation_inputs/' + split + '.jsonl' for split in SPLITS},
+                'visual_deduplication': visual_deduplication,
                 'split_policy': 'Whole topology/style families before variants, rendering, translations and crops; eight training branches, one validation and one test branch',
                 'render': {'font_sha256': digest(font_path.read_bytes()), 'pillow_version': pillow_version,
                            'python_version': sys.version, 'format': 'PNG source; SVG advisory rendering'},
