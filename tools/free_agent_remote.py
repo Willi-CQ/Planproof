@@ -73,7 +73,7 @@ def cpu_prepare(out, receipt):
     receipt["steps"]["dependencies"] = command(
         [python, "-m", "pip", "install", "-r", "backend/requirements-scene.txt",
          "-e", "feedback[test]", "jsonschema==4.23.0", "ruff==0.11.13"], out / "dependencies.log")
-    tests = ["backend", "feedback/tests", *[str(p.relative_to(ROOT)) for p in sorted((ROOT / "tools").glob("test_free_agent*.py"))]]
+    tests = ["backend", "feedback/tests", *[str(p.relative_to(ROOT)) for p in sorted((ROOT / "tools").rglob("test_free_agent*.py"))]]
     receipt["steps"]["tests"] = command(
         [python, "-m", "pytest", *tests, "-q", "--disable-warnings", "--tb=short"], out / "tests.log", timeout=900)
     receipt["steps"]["owned_data"] = command(
