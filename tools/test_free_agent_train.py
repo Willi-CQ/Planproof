@@ -254,6 +254,12 @@ def test_training_requires_complete_cpu_proof_with_identical_source_bindings(tmp
     receipt = {"schema": "planproof-training-cpu-admission-v1", "status": "admitted_cpu_only", "binding": binding,
                "examples_scanned": 3000, "models_loaded": False, "gpu_attempt_reserved": False,
                "cuda_initialized": False, "failures": [], "all_prompt_padding_image_masks_verified": True}
+    receipt["training_constructor_compatibility"] = {
+        "status": "passed", "models_loaded": False, "trainer_instantiated": False, "cuda_initialized": False,
+        "tasks": {task: {"actual_config_constructed": True, "trainer_signature_bound": True, "device": "cpu",
+                         "fp16": True, "bf16": False, "max_steps": train.config(task)["max_steps"],
+                         "warmup_steps": train.config(task)["warmup_steps"]} for task in ("router", "vision")},
+    }
     train.environment.dump(path, receipt)
     assert train.verify_cpu_admission(path, binding, 3000) == receipt
     with pytest.raises(ValueError, match="different source"):
@@ -267,6 +273,37 @@ def test_training_requires_complete_cpu_proof_with_identical_source_bindings(tmp
         train.environment.dump(path, changed)
         with pytest.raises(ValueError):
             train.verify_cpu_admission(path, binding, 3000)
+
+
+@pytest.mark.parametrize("task,expected_steps", [("router", 6), ("vision", 3)])
+def test_training_constructor_contract_preserves_five_percent_warmup_without_removed_kwargs(task, expected_steps, tmp_path):
+    cfg = train.config(task)
+    kwargs = train.training_arguments_kwargs(cfg, tmp_path / task)
+    assert kwargs["warmup_steps"] == expected_steps == cfg["warmup_steps"]
+    assert not {"warmup_ratio", "save_safetensors"} & kwargs.keys()
+    assert kwargs["fp16"] and not kwargs["bf16"] and not kwargs["tf32"]
+    assert kwargs["save_only_model"] is False
+    assert kwargs["assistant_only_loss"] == (task == "vision")
+
+
+def test_actual_pinned_sftconfig_constructors_and_sfttrainer_signature_are_checked_on_cpu():
+    pytest.importorskip("torch", reason="Actual constructor regression requires remote training environment")
+    pytest.importorskip("trl", reason="Actual pinned TRL configuration required")
+    proof = train.training_constructor_fixture()
+    assert proof["status"] == "passed" and set(proof["tasks"]) == {"router", "vision"}
+    assert proof["runtime_override"] == {"use_cpu": True} and proof["precision_override"] is False
+    assert proof["models_loaded"] is False and proof["trainer_instantiated"] is False and proof["cuda_initialized"] is False
+    assert proof["tasks"]["router"]["warmup_steps"] == 6 and proof["tasks"]["vision"]["warmup_steps"] == 3
+    assert all(row["actual_config_constructed"] and row["trainer_signature_bound"] for row in proof["tasks"].values())
+
+
+def test_token_mask_proof_without_actual_training_constructors_cannot_admit_gpu(tmp_path):
+    path = tmp_path / "legacy-admission.json"
+    train.environment.dump(path, {"schema": "planproof-training-cpu-admission-v1", "status": "admitted_cpu_only", "binding": {},
+                                 "examples_scanned": 1, "models_loaded": False, "gpu_attempt_reserved": False,
+                                 "cuda_initialized": False, "failures": [], "all_prompt_padding_image_masks_verified": True})
+    with pytest.raises(ValueError, match="SFTConfig construction"):
+        train.verify_cpu_admission(path, {}, 1)
 
 
 def test_token_report_counts_entire_untruncated_distribution():

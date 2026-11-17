@@ -63,13 +63,15 @@ def read_json(path):
 def config(task):
     if task not in environment.MODELS:
         raise ValueError("Unknown adaptation task")
+    steps = 120 if task == "router" else 60
     return {"protocol": "planproof-owned-adaptation-v1", "task": task, **environment.MODELS[task],
             "dtype": "float16", "bf16": False, "tf32": False, "attention": "sdpa", "device": 0,
             "quantization": "nf4_double" if task == "router" else None,
             "lora_rank": 8, "lora_alpha": 16, "lora_dropout": 0.05,
             "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj"] if task == "router" else VISION_TARGETS,
             "learning_rate": 1e-4 if task == "router" else 5e-5, "micro_batch": 1, "accumulation": 16,
-            "max_steps": 120 if task == "router" else 60, "max_tokens": 1024 if task == "router" else 1536,
+            "max_steps": steps, "warmup_fraction": 0.05, "warmup_steps": math.ceil(steps * 0.05),
+            "serialization": "safetensors-only", "max_tokens": 1024 if task == "router" else 1536,
             "max_image_pixels": 262144, "max_images": 1, "seed": 49,
             "assistant_only_loss": task == "vision", "completion_only_loss": task == "router",
             "packing": False, "freeze_visual": True, "freeze_projector": True,
@@ -348,10 +350,64 @@ def runtime_interfaces():
     import inspect
     import importlib.metadata
     from trl.trainer.sft_trainer import DataCollatorForLanguageModeling, DataCollatorForVisionLanguageModeling
+    from trl import SFTConfig, SFTTrainer
     return {"versions": {name: importlib.metadata.version(name) for name in ("trl", "transformers", "datasets", "torch")},
             "language_collator_signature": str(inspect.signature(DataCollatorForLanguageModeling)),
             "vision_collator_signature": str(inspect.signature(DataCollatorForVisionLanguageModeling)),
+            "sft_config_signature": str(inspect.signature(SFTConfig)), "sft_trainer_signature": str(inspect.signature(SFTTrainer)),
             "collator_source_sha256": environment.digest(inspect.getfile(DataCollatorForLanguageModeling))}
+
+
+def training_arguments_kwargs(cfg, out):
+    """One exact constructor contract shared by actual training and CPU proof."""
+    return {"output_dir": str(out), "per_device_train_batch_size": cfg["micro_batch"],
+            "gradient_accumulation_steps": cfg["accumulation"], "max_steps": cfg["max_steps"],
+            "learning_rate": cfg["learning_rate"], "warmup_steps": cfg["warmup_steps"],
+            "lr_scheduler_type": "cosine", "weight_decay": 0.01, "optim": "adamw_torch", "max_grad_norm": 0.3,
+            "fp16": True, "bf16": False, "tf32": False, "gradient_checkpointing": True,
+            "gradient_checkpointing_kwargs": {"use_reentrant": False}, "packing": False,
+            "max_length": cfg["max_tokens"] if cfg["task"] == "router" else None,
+            "assistant_only_loss": cfg["assistant_only_loss"], "completion_only_loss": cfg["completion_only_loss"],
+            "eval_strategy": "no", "save_strategy": "steps", "save_steps": cfg["checkpoint_steps"],
+            "save_total_limit": cfg["checkpoint_limit"], "save_only_model": False,
+            "logging_steps": 1, "seed": 49, "data_seed": 49, "report_to": [], "push_to_hub": False,
+            "dataloader_num_workers": 0, "remove_unused_columns": False}
+
+
+def training_constructor_fixture():
+    """Materialize both real SFTConfig instances on CPU; never instantiate a model."""
+    import inspect
+    import tempfile
+    import torch
+    from trl import SFTConfig, SFTTrainer
+    if torch.cuda.is_initialized():
+        raise RuntimeError("Model-free constructor fixture requires uninitialized CUDA")
+    result = {"status": "passed", "tasks": {}, "models_loaded": False, "trainer_instantiated": False,
+              "runtime_override": {"use_cpu": True}, "precision_override": False}
+    with tempfile.TemporaryDirectory(prefix="planproof-sft-constructors-") as scratch:
+        for task in ("router", "vision"):
+            cfg = config(task)
+            kwargs = training_arguments_kwargs(cfg, Path(scratch) / task)
+            inspect.signature(SFTConfig).bind(**kwargs, use_cpu=True)
+            actual = SFTConfig(**kwargs, use_cpu=True)
+            inspect.signature(SFTTrainer).bind(model=None, args=actual, processing_class=None, train_dataset=None, callbacks=[])
+            if actual.device.type != "cpu" or actual.fp16 is not True or actual.bf16 is not False or actual.tf32 is not False:
+                raise ValueError("Materialized CPU configuration changed the intended FP16-only policy")
+            if actual.get_warmup_steps(cfg["max_steps"]) != cfg["warmup_steps"] or actual.max_steps != cfg["max_steps"]:
+                raise ValueError("Materialized warmup/step schedule differs from the frozen recipe")
+            if (actual.assistant_only_loss != cfg["assistant_only_loss"] or actual.completion_only_loss != cfg["completion_only_loss"]
+                    or actual.max_length != kwargs["max_length"] or actual.save_only_model is not False):
+                raise ValueError("Materialized SFT masks/length/resume-state policy changed")
+            result["tasks"][task] = {"actual_config_constructed": True, "trainer_signature_bound": True,
+                                     "supplied_argument_names": sorted(kwargs), "device": actual.device.type,
+                                     "fp16": actual.fp16, "bf16": actual.bf16, "tf32": actual.tf32,
+                                     "max_steps": actual.max_steps, "warmup_steps": actual.get_warmup_steps(cfg["max_steps"]),
+                                     "max_length": actual.max_length, "assistant_only_loss": actual.assistant_only_loss,
+                                     "completion_only_loss": actual.completion_only_loss, "save_only_model": actual.save_only_model}
+    result["cuda_initialized"] = torch.cuda.is_initialized()
+    if result["cuda_initialized"]:
+        raise RuntimeError("CPU configuration constructor unexpectedly initialized CUDA")
+    return result
 
 
 def cpu_compatibility_fixture():
@@ -387,6 +443,7 @@ def cpu_compatibility_fixture():
     return {"real_arrow_typed_content_passed": True, "assistant_target_bytes_preserved": True,
             "real_encoding_and_batchencoding_ids_passed": True,
             "real_text_collator_masked_labels_passed": True, "vision_constructor_kwargs_bound": True,
+            "training_constructor_compatibility": training_constructor_fixture(),
             "runtime_interfaces": runtime_interfaces(), "models_loaded": False}
 
 
@@ -636,6 +693,17 @@ def verify_cpu_admission(path, binding, train_count):
         raise ValueError("CPU preparation receipt does not preserve the no-model/no-GPU boundary")
     if receipt.get("failures") or receipt.get("all_prompt_padding_image_masks_verified") is not True:
         raise ValueError("CPU preparation has unresolved examples or loss masks")
+    constructors = receipt.get("training_constructor_compatibility", {})
+    if constructors.get("status") != "passed" or set(constructors.get("tasks", {})) != {"router", "vision"}:
+        raise ValueError("Actual CPU SFTConfig construction and SFTTrainer signature gate are missing")
+    if constructors.get("models_loaded") is not False or constructors.get("trainer_instantiated") is not False or constructors.get("cuda_initialized") is not False:
+        raise ValueError("Configuration constructor proof crossed its model-free CPU boundary")
+    for task, proof in constructors["tasks"].items():
+        cfg = config(task)
+        if (proof.get("actual_config_constructed") is not True or proof.get("trainer_signature_bound") is not True
+                or proof.get("device") != "cpu" or proof.get("fp16") is not True or proof.get("bf16") is not False
+                or proof.get("max_steps") != cfg["max_steps"] or proof.get("warmup_steps") != cfg["warmup_steps"]):
+            raise ValueError("Actual CPU training constructor proof is incomplete or has different hyperparameters")
     return receipt
 
 
@@ -955,6 +1023,7 @@ def admit_only(args):
               "truncation_enabled": False, "token_cap": cfg["max_tokens"]}
     try:
         lock = environment.verify_environment(args.environment_lock)
+        result["training_constructor_compatibility"] = training_constructor_fixture()
         rows, admission = admit_data(args.task, args.data_root, args.manifest)
         base = environment.verify_model(args.task, args.model_root)
         result["binding"] = cpu_admission_binding(args, cfg, admission, base, lock)
@@ -1066,17 +1135,7 @@ def make_trainer(cfg, model, processor, dataset, out, callback):
             callback.memory()
             return result
 
-    args = SFTConfig(output_dir=str(out), per_device_train_batch_size=1, gradient_accumulation_steps=16,
-                     max_steps=cfg["max_steps"], learning_rate=cfg["learning_rate"], warmup_ratio=0.05,
-                     lr_scheduler_type="cosine", weight_decay=0.01, optim="adamw_torch", max_grad_norm=0.3,
-                     fp16=True, bf16=False, tf32=False, gradient_checkpointing=True,
-                     gradient_checkpointing_kwargs={"use_reentrant": False}, packing=False,
-                     max_length=cfg["max_tokens"] if cfg["task"] == "router" else None,
-                     assistant_only_loss=cfg["assistant_only_loss"], completion_only_loss=cfg["completion_only_loss"],
-                     eval_strategy="no", save_strategy="steps", save_steps=cfg["checkpoint_steps"],
-                     save_total_limit=cfg["checkpoint_limit"], save_safetensors=True,
-                     save_only_model=False, logging_steps=1, seed=49, data_seed=49,
-                     report_to=[], push_to_hub=False, dataloader_num_workers=0, remove_unused_columns=False)
+    args = SFTConfig(**training_arguments_kwargs(cfg, out))
     trainer = FiniteTrainer(model=model, args=args, processing_class=processor, train_dataset=dataset, callbacks=[callback])
     return trainer
 
