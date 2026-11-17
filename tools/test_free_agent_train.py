@@ -867,6 +867,18 @@ def test_finite_gradient_diagnostic_retains_partially_missing_tensor_count():
     train.validate_gradient_inventory(report)
 
 
+def test_actual_cpu_output_probe_matches_prepared_and_unprepared_precision_contexts():
+    pytest.importorskip("torch")
+    pytest.importorskip("accelerate")
+    result = train.cpu_output_probe_autocast_fixture()
+    assert result["status"] == "passed"
+    assert result["missing_autocast_mixed_dtype_rejected"]
+    assert result["actual_output_probe_invocations"] == 2 and result["explicit_autocast_entries"] == 2
+    assert result["maximum_absolute_difference"] <= 1e-4
+    assert result["forward_only"] and result["optimizer_steps"] == 0
+    assert not result["pretrained_weights_loaded"] and not result["cuda_initialized"]
+
+
 @pytest.mark.parametrize("profile", ["default", "retry30"])
 def test_actual_random_peft_sft_constructor_restores_fp32_without_optimizer_steps(monkeypatch, profile):
     pytest.importorskip("torch")

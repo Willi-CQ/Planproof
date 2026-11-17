@@ -916,19 +916,105 @@ def check_dataset_masks(trainer, rows, cfg):
             "all_prompt_padding_image_masks_verified": True, "built_in_collator": True}
 
 
-def output_probe(model, processor, trainer):
-    """Small deterministic output slice for exact same-runtime reload parity."""
+def probe_forward_values(model, batch, accelerator):
+    """Use one explicit precision context before and after Accelerate wrapping."""
     import torch
-    model.eval()
-    batch = trainer.data_collator([trainer.train_dataset[0]])
-    batch = {key: value.to("cuda:0") for key, value in batch.items() if key != "labels"}
-    with torch.inference_mode():
+    with torch.inference_mode(), accelerator.autocast():
         result = model(**batch)
     values = result.logits[0, -1].float().cpu()
     if not bool(torch.isfinite(values).all()):
         raise RuntimeError("Nonfinite deterministic adapter probe")
+    return values
+
+
+def output_probe(model, processor, trainer):
+    """Small deterministic output slice for exact same-runtime reload parity."""
+    model.eval()
+    batch = trainer.data_collator([trainer.train_dataset[0]])
+    batch = {key: value.to("cuda:0") for key, value in batch.items() if key != "labels"}
+    values = probe_forward_values(model, batch, trainer.accelerator)
     model.train()
     return values.tolist()
+
+
+def cpu_output_probe_autocast_fixture():
+    """CPU forward-only FP16/FP32 toy; no pretrained model, gradients or steps.
+
+    CPU autocast exercises the shared probe code with real tensors. Accelerate's
+    actual output-conversion wrapper models its prepared-forward boundary; this
+    does not claim CUDA/T4 or actual Qwen architecture coverage.
+    """
+    from types import SimpleNamespace
+    import torch
+    from accelerate.utils import convert_outputs_to_fp32
+
+    class HalfBaseAdapter(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.base = torch.nn.Linear(4, 4, bias=False, dtype=torch.float16)
+            self.lora_A = torch.nn.Linear(4, 2, bias=False, dtype=torch.float32)
+            self.lora_B = torch.nn.Linear(2, 4, bias=False, dtype=torch.float32)
+            with torch.no_grad():
+                self.base.weight.fill_(0.25)
+                self.lora_A.weight.fill_(0.123456789)
+                self.lora_B.weight.fill_(0.23456789)
+            self.base.requires_grad_(False)
+
+        def forward(self, inputs):
+            return {"logits": self.base(inputs) + self.lora_B(self.lora_A(inputs))}
+
+    model = HalfBaseAdapter().eval()
+    batch = {"inputs": torch.tensor([[[0.1, 0.3, 0.7, 0.9]]], dtype=torch.float16)}
+    # FP16 source activations + FP32 adapter masters require autocast even for
+    # inference on an unprepared model. Assert the fixture detects its absence.
+    try:
+        with torch.inference_mode():
+            model(**batch)
+    except RuntimeError:
+        rejected_without_autocast = True
+    else:
+        raise RuntimeError("CPU mixed-dtype probe fixture did not exercise the missing-autocast fault")
+
+    class CpuContext:
+        entered = 0
+        @staticmethod
+        def autocast():
+            CpuContext.entered += 1
+            return torch.autocast("cpu", dtype=torch.float16)
+
+    class CpuFixtureInput:
+        def to(self, device):
+            if device != "cuda:0":
+                raise RuntimeError("Probe input routing changed")
+            # Only the fixture routes the production CUDA transfer to a real
+            # CPU tensor; no claim of CUDA execution is made.
+            return batch["inputs"]
+
+    trainer = SimpleNamespace(accelerator=CpuContext(), train_dataset=[{}],
+                              data_collator=lambda rows: {"inputs": CpuFixtureInput()})
+    original = model.forward
+    def unpacked(**kwargs):
+        return SimpleNamespace(**original(**kwargs))
+    model.forward = unpacked
+    fresh = torch.tensor(output_probe(model, None, trainer))
+    # Actual Accelerate converts dict outputs to FP32 after an autocast-wrapped
+    # prepared forward. Keep that conversion before restoring attribute access.
+    wrapped = convert_outputs_to_fp32(torch.autocast("cpu", dtype=torch.float16)(original))
+    def prepared(**kwargs):
+        return SimpleNamespace(**wrapped(**kwargs))
+    model.forward = prepared
+    trained = torch.tensor(output_probe(model, None, trainer))
+    if CpuContext.entered != 2:
+        raise RuntimeError("Both actual output_probe paths must enter explicit autocast")
+    if not torch.allclose(fresh, trained, rtol=1e-4, atol=1e-4):
+        raise RuntimeError("Explicit autocast did not preserve wrapped/unwrapped CPU probe parity")
+    return {"schema": "planproof-cpu-output-probe-autocast-v1", "status": "passed",
+            "missing_autocast_mixed_dtype_rejected": rejected_without_autocast,
+            "actual_accelerate_output_wrapper": True, "explicit_cpu_autocast": True,
+            "actual_output_probe_invocations": 2, "explicit_autocast_entries": CpuContext.entered,
+            "maximum_absolute_difference": float((fresh - trained).abs().max()), "rtol": 1e-4, "atol": 1e-4,
+            "forward_only": True, "optimizer_steps": 0, "pretrained_weights_loaded": False,
+            "cuda_initialized": torch.cuda.is_initialized(), "gpu_hardware_coverage": False, "qualified": False}
 
 
 def token_distribution(values):
