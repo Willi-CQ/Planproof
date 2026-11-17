@@ -274,6 +274,12 @@ class OpenModelTransport(ResilientGeminiTransport):
         if not isinstance(model,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_./:-]{0,119}',model):
             raise ValueError('An explicit served open model alias is required')
         self.enable_thinking=bool(enable_thinking)
+        try:
+            self.max_tokens=int(os.getenv('PLANPROOF_OPEN_MAX_TOKENS','8192'))
+        except ValueError:
+            raise ValueError('Invalid local model output token cap') from None
+        if not 1<=self.max_tokens<=8192:
+            raise ValueError('Local model output token cap must be1..8192')
         self.specialist_events=[]
         super().__init__('no-hosted-credential',model,instruction=instruction,
                          policy=policy or RetryPolicy(attempts=2,attempt_seconds=35,turn_seconds=70,max_requests=10,minimum_attempt_seconds=10),
@@ -284,7 +290,7 @@ class OpenModelTransport(ResilientGeminiTransport):
         local_endpoint(self.endpoint)
 
     def generation_profile(self):
-        return {'max_output_tokens':8192,'enable_thinking':self.enable_thinking,
+        return {'max_output_tokens':self.max_tokens,'enable_thinking':self.enable_thinking,
                 'temperature':1.0 if self.enable_thinking else .7,'top_p':.95 if self.enable_thinking else .8,
                 'top_k':20,'presence_penalty':1.5,'repeat_penalty':1.0}
 
@@ -328,7 +334,7 @@ class OpenModelTransport(ResilientGeminiTransport):
             messages=wire_messages(history,self.instruction)
         except (ValueError,SchemaError):
             raise failure('OpenModelInvalidHostContract','configuration') from None
-        payload=await self.request(messages,converted,seconds,max_tokens=8192,enable_thinking=self.enable_thinking)
+        payload=await self.request(messages,converted,seconds,max_tokens=self.max_tokens,enable_thinking=self.enable_thinking)
         return bridge_response(payload,converted,self.request_count)
 
 
@@ -361,7 +367,7 @@ class OpenModelBackend:
             if remaining<=0:
                 raise failure('OpenModelSpecialistDeadline','timeout',True)
             payload=asyncio.run(self.transport.request(messages,[],remaining,
-                max_tokens=min(6144,int(self.settings['max_tokens'])),enable_thinking=False,response_format={'type':'json_object'}))
+                max_tokens=min(6144,self.transport.max_tokens,int(self.settings['max_tokens'])),enable_thinking=False,response_format={'type':'json_object'}))
             response=bridge_response(payload,[],0)
             from gemini_transport import response_candidate
             candidate=response_candidate(response)

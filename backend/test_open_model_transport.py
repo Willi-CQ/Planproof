@@ -181,6 +181,27 @@ def test_request_budget_is_shared_with_existing_host_recovery(monkeypatch):
     assert transport.request_count==1
 
 
+def test_explicit_gpu_output_cap_applies_to_conductor_and_specialist(monkeypatch):
+    monkeypatch.setenv('PLANPROOF_OPEN_MAX_TOKENS','1024')
+    received=[]
+    def handler(request):
+        payload=json.loads(request.content)
+        received.append(payload)
+        response=native('read_label',{'label':'A'}) if payload.get('tools') else native(text='{"status":"uncertain"}')
+        return httpx.Response(200,json=response)
+    install_http(monkeypatch,handler)
+    transport=OpenModelTransport('http://127.0.0.1:8097/v1','synthetic',instruction='Instruction')
+    transport.generate([],menu())
+    backend=OpenModelBackend(transport)
+    backend.settings['max_tokens']=6144
+    backend.complete([{'role':'user','content':'Inspect'}])
+    assert [row['max_tokens'] for row in received]==[1024,1024]
+    assert transport.generation_profile()['max_output_tokens']==1024
+    monkeypatch.setenv('PLANPROOF_OPEN_MAX_TOKENS','0')
+    with pytest.raises(ValueError,match='token cap'):
+        OpenModelTransport('http://127.0.0.1:8097/v1','synthetic',instruction='Instruction')
+
+
 def test_specialist_rejects_external_image_url_before_http():
     transport=OpenModelTransport('http://127.0.0.1:8094/v1','synthetic',instruction='Instruction')
     backend=OpenModelBackend(transport)
