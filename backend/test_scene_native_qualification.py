@@ -218,7 +218,9 @@ def test_pinned_ocr_is_source_bound_partial_and_does_not_inherit_credentials(tmp
         assert command[0] == str(capsule / 'tesseract')
         assert 'GEMINI_API_KEY' not in kwargs['env']
         assert kwargs['timeout'] == 30 and kwargs.get('shell') is None
-        assert command[-1] == 'tsv'
+        assert command[-2:] == ['-c', 'tessedit_create_tsv=1']
+        assert ['-c', 'tessedit_create_txt=0'] == command[-4:-2]
+        assert 'tsv' not in command  # No unpinned tessdata/configs/tsv dependency.
         return SimpleNamespace(returncode=0, stdout=tsv())
     result = read_ocr(image_page(), capsule, runner)
     assert result['status'] == 'partial' and result['source_sha256'] == 'source'
@@ -243,6 +245,25 @@ def test_non_object_ocr_capsule_is_unavailable_instead_of_crashing(tmp_path):
         pytest.fail('Invalid OCR capsule invoked executable')
     assert read_ocr(image_page(), tmp_path, forbidden)['status'] == 'unavailable'
     assert ocr_recipe(tmp_path)['status'] == 'unavailable'
+
+
+@pytest.mark.parametrize('output', ['OFFICE\nROOM 2.09\n24 m2\n', '', 'level\ttext\n5\tOFFICE\n'])
+def test_plain_text_or_incomplete_ocr_header_is_sanitized_protocol_failure(tmp_path, output):
+    capsule = ocr_capsule(tmp_path)
+    result = read_ocr(image_page(), capsule, lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=output))
+    assert result['status'] == 'unavailable' and result['lines'] == []
+    assert result['error_type'] == 'OCRProtocolError'
+    assert result['reason'] == 'Local OCR protocol unavailable: required TSV header missing'
+    assert 'OFFICE' not in result['reason']
+
+
+def test_truncated_ocr_row_is_protocol_failure_not_a_partial_inventory(tmp_path):
+    capsule = ocr_capsule(tmp_path)
+    output = tsv().splitlines()[0] + '\n5\t1\n'
+    result = read_ocr(image_page(), capsule, lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=output))
+    assert result['status'] == 'unavailable' and result['lines'] == []
+    assert result['error_type'] == 'OCRProtocolError'
+    assert result['reason'] == 'Local OCR protocol unavailable: malformed TSV row'
 
 
 @pytest.mark.parametrize('output', [tsv(confidence='15'), tsv(x='-3'), tsv(width='400')])

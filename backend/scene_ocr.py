@@ -11,6 +11,10 @@ import subprocess
 import tempfile
 
 
+class OCRProtocolError(ValueError):
+    """Sanitized protocol failure; never includes text from the source drawing."""
+
+
 def _digest(path):
     hasher = hashlib.sha256()
     with Path(path).open('rb') as stream:
@@ -76,7 +80,8 @@ def read(page, directory=None, runner=None):
             source = Path(temporary) / 'source.png'
             source.write_bytes(page.png)
             command = [str(root / body['executable']), str(source), 'stdout', '--tessdata-dir', str(root / 'tessdata'),
-                       '-l', '+'.join(body['languages']), '--oem', '1', '--psm', '11', 'tsv']
+                       '-l', '+'.join(body['languages']), '--oem', '1', '--psm', '11',
+                       '-c', 'tessedit_create_txt=0', '-c', 'tessedit_create_tsv=1']
             env = {key: value for key, value in os.environ.items()
                    if not any(word in key.upper() for word in ('TOKEN', 'SECRET', 'PASSWORD', 'API_KEY'))}
             env['OMP_THREAD_LIMIT'] = '2'
@@ -87,10 +92,17 @@ def read(page, directory=None, runner=None):
         if len(result.stdout) > 2_000_000:
             raise ValueError('Local OCR output exceeds budget')
         groups = {}
-        rows = list(csv.DictReader(io.StringIO(result.stdout), delimiter='\t'))
+        reader = csv.DictReader(io.StringIO(result.stdout), delimiter='\t', quoting=csv.QUOTE_NONE)
+        required = {'level', 'page_num', 'block_num', 'par_num', 'line_num', 'word_num',
+                    'left', 'top', 'width', 'height', 'conf', 'text'}
+        if not reader.fieldnames or not required <= set(reader.fieldnames):
+            raise OCRProtocolError('Local OCR protocol unavailable: required TSV header missing')
+        rows = list(reader)
         if len(rows) > 10000:
             raise ValueError('Local OCR word budget exceeded')
         for row in rows:
+            if None in row or any(row.get(field) is None for field in required):
+                raise OCRProtocolError('Local OCR protocol unavailable: malformed TSV row')
             if row['level'] != '5' or not row['text'].strip():
                 continue
             confidence = float(row['conf'])
@@ -112,5 +124,7 @@ def read(page, directory=None, runner=None):
         return {'status': 'partial', 'lines': lines, 'reader': 'tesseract:' + body['files'][body['executable']],
                 'source_sha256': page.source_sha256, 'raster_sha256': page.raster_sha256,
                 'reason': 'OCR text proposals only; low-confidence or undetected characters may be missing'}
+    except OCRProtocolError as exc:
+        return {'status': 'unavailable', 'lines': [], 'reason': str(exc), 'error_type': 'OCRProtocolError'}
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired) as exc:
         return {'status': 'unavailable', 'lines': [], 'reason': 'Local OCR unavailable: ' + type(exc).__name__}
