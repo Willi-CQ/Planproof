@@ -190,3 +190,22 @@ def test_cuda_wheel_encoded_plus_is_preserved_and_encoded_path_escape_rejected()
         env.wheel_origin("https://files.pythonhosted.org/packages/%2e%2e%2fevil.whl")
     with pytest.raises(ValueError, match="unapproved"):
         env.WheelRedirects().redirect_request(None, None, 302, "redirect", {}, "https://unknown.invalid/fixture.whl")
+
+
+def test_official_nvidia_cuda_dependency_origin_requires_matching_package_metadata():
+    report = package_report()
+    row = {"metadata": {"name": "nvidia-cublas-cu12", "version": "12.6.4.1"},
+           "download_info": {"url": "https://pypi.nvidia.com/nvidia-cublas-cu12/nvidia_cublas_cu12-12.6.4.1-py3-none-manylinux2014_x86_64.whl",
+                             "archive_info": {"hashes": {"sha256": "a" * 64}}}}
+    report["install"].append(row)
+    assert env.resolved_packages(report)["nvidia-cublas-cu12"]["version"] == "12.6.4.1"
+    row["metadata"]["name"] = "unrelated-evil"
+    with pytest.raises(ValueError, match="package metadata"):
+        env.resolved_packages(report)
+
+
+@pytest.mark.parametrize("filename", ["evil-1.0-py3-none-any.whl", "nvidia_evil_cu12-1.0-py3-none-any.whl",
+                                      "nvidia_cublas_cu13-1.0-py3-none-any.whl"])
+def test_official_nvidia_host_does_not_allow_unrelated_wheel_names(filename):
+    with pytest.raises(ValueError, match="CUDA12 dependency"):
+        env.wheel_origin("https://pypi.nvidia.com/" + filename)

@@ -33,7 +33,13 @@ MODELS = {
                "model_type": "qwen3_5", "max_weight_bytes": 10_000_000_000},
 }
 CU_INDEX = "https://download.pytorch.org/whl/cu126"
-WHEEL_HOSTS = {"files.pythonhosted.org", "download.pytorch.org", "download-r2.pytorch.org"}
+WHEEL_HOSTS = {"files.pythonhosted.org", "download.pytorch.org", "download-r2.pytorch.org", "pypi.nvidia.com"}
+# Official NVIDIA Python package repository; restrict admission to the CUDA12
+# components actually required by the pinned PyTorch2.8 resolution.
+NVIDIA_CUDA_PACKAGES = {f"nvidia-{name}-cu12" for name in (
+    "cublas", "cuda-runtime", "cuda-cupti", "cuda-nvrtc", "cudnn", "cufft", "cufile", "curand",
+    "cusolver", "cusparse", "cusparselt", "nccl", "nvjitlink", "nvtx",
+)}
 
 
 def remote_guard():
@@ -81,6 +87,8 @@ def wheel_origin(url):
     name = unquote(parsed.path.rsplit("/", 1)[-1])
     if not name.endswith(".whl") or any(char in name for char in ("/", "\\", ":")) or name.startswith("."):
         raise ValueError("Only safe resolved wheel filenames are allowed; no source build")
+    if parsed.hostname == "pypi.nvidia.com" and canonical_name(name.split("-", 1)[0]) not in NVIDIA_CUDA_PACKAGES:
+        raise ValueError("NVIDIA repository only admits the pinned PyTorch CUDA12 dependency wheel names")
     return name
 
 
@@ -88,11 +96,13 @@ def resolved_packages(report):
     packages = {}
     for row in report.get("install", []):
         info = row["download_info"]
-        wheel_origin(info["url"])
+        filename = wheel_origin(info["url"])
         sha = info.get("archive_info", {}).get("hashes", {}).get("sha256", "")
         if not re.fullmatch(r"[a-f0-9]{64}", sha):
             raise ValueError("Wheel resolution has no SHA256")
         name = canonical_name(row["metadata"]["name"])
+        if urlparse(info["url"]).hostname == "pypi.nvidia.com" and name != canonical_name(filename.split("-", 1)[0]):
+            raise ValueError("NVIDIA wheel filename differs from its package metadata")
         if name in packages:
             raise ValueError("Duplicate resolved package")
         packages[name] = {"version": row["metadata"]["version"], "sha256": sha, "url": info["url"]}
