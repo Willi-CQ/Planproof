@@ -1,0 +1,228 @@
+"""Remote CPU fixtures only: no model load, optimizer, inference or rendering."""
+import json
+from pathlib import Path
+
+import pytest
+
+from tools import free_agent_adapter_evaluate_remote as evaluate
+
+
+TARGET = {'operation': 'count', 'scope': 'ORACLE_VALUE_NEVER_IN_PACKET', 'steps': [],
+          'escalation': 'none', 'quantity_basis': 'generic'}
+
+
+def owned_fixture(tmp_path, monkeypatch, task='router'):
+    root = tmp_path / 'owned'
+    root.mkdir()
+    files = {}
+    for index, split in enumerate(evaluate.SPLITS):
+        rows = []
+        for case in range(2):
+            row = {'id': f'family-{index}-visual-{case}', 'group_id': f'group-{index}',
+                   'scene_family': f'family-{index}', 'split': split, 'language': 'en',
+                   'provenance': {'source_sha256': 'a' * 64}, 'target': TARGET,
+                   'prompt': [{'role': 'user', 'content': 'Read only the provided source.'}]}
+            if task == 'vision':
+                relative = f'images/{index}-{case}.png'
+                image = root / relative
+                image.parent.mkdir(exist_ok=True)
+                image.write_bytes(b'Explicit fake PNG fixture; no rendering or image loading.')
+                files[relative] = evaluate.digest(image)
+                row.update(images=[relative], messages=[{'role': 'user', 'content': [
+                    {'type': 'image'}, {'type': 'text', 'text': 'Read visible source.'}]},
+                    {'role': 'assistant', 'content': json.dumps({'secret_gold': True})}])
+            rows.append(row)
+        relative = f'{task}/{split}.jsonl'
+        path = root / relative
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        files[relative] = evaluate.digest(path)
+    contract = {'tools': {}, 'router_target_schema': {'type': 'object', 'required': list(TARGET),
+                 'properties': {key: {'type': 'array' if key == 'steps' else 'string'} for key in TARGET},
+                 'additionalProperties': False}}
+    evaluate.dump(root / 'tool-contract.json', contract)
+    files['tool-contract.json'] = evaluate.digest(root / 'tool-contract.json')
+    manifest = root / 'manifest.json'
+    evaluate.dump(manifest, {'schema': 'planproof-owned-data-v1', 'files': files, 'tool_contract_path': 'tool-contract.json'})
+    monkeypatch.setattr(evaluate, 'DATA_MANIFEST_SHA256', evaluate.digest(manifest))
+    packet = tmp_path / 'packet'
+    evaluate.prepare_packet(task, root, manifest, packet)
+    return root, manifest, packet
+
+
+def capsule_fixture(tmp_path, monkeypatch):
+    model = tmp_path / 'base'
+    model.mkdir()
+    evaluate.dump(model / 'model-receipt.json', {'revision': evaluate.environment.MODELS['router']['revision'],
+                                               'synthetic_fixture_only': True})
+    monkeypatch.setattr(evaluate.environment, 'verify_model', lambda task, root: evaluate.read(model / 'model-receipt.json'))
+    lock = tmp_path / 'environment-lock.json'
+    evaluate.dump(lock, {'synthetic_fixture_only': True})
+    adapter = tmp_path / 'adapter'
+    adapter.mkdir()
+    (adapter / 'adapter_model.safetensors').write_bytes(b'FAKE adapter bytes; never load this fixture.')
+    evaluate.dump(adapter / 'adapter_config.json', {'peft_type': 'LORA', 'task_type': 'CAUSAL_LM', 'r': 8,
+                 'lora_alpha': 16, 'bias': 'none', 'lora_dropout': 0.05,
+                 'target_modules': ['q_proj', 'k_proj', 'v_proj', 'o_proj']})
+    files = {path.name: evaluate.digest(path) for path in adapter.iterdir()}
+    data = {'manifest_sha256': evaluate.DATA_MANIFEST_SHA256, 'evaluation_source_used': False}
+    capsule = {'schema': 'planproof-peft-adapter-v1', 'task': 'router',
+               'base_model_id': evaluate.environment.MODELS['router']['model_id'],
+               'base_revision': evaluate.environment.MODELS['router']['revision'],
+               'base_model_receipt_sha256': evaluate.digest(model / 'model-receipt.json'),
+               'binding_sha256': 'c' * 64, 'data_admission': data, 'files': files,
+               'optimizer_steps': 2, 'adapter_weights_changed': True,
+               'initial_adapter_values_sha256': 'a' * 64, 'final_adapter_values_sha256': 'b' * 64}
+    evaluate.dump(adapter / 'adapter-capsule.json', capsule)
+    receipt = tmp_path / 'training-receipt.json'
+    evaluate.dump(receipt, {'task': 'router', 'status': 'partial_time_budget', 'global_step': 2, 'adapter_weights_changed': True,
+                 'initial_adapter_values_sha256': 'a' * 64, 'final_adapter_values_sha256': 'b' * 64,
+                 'binding_sha256': 'c' * 64, 'adapter_export_sha256': evaluate.training.identity(files),
+                 'adapter_save_reload_parity': True, 'model_receipt_sha256': capsule['base_model_receipt_sha256'],
+                 'environment_lock_sha256': evaluate.digest(lock), 'data_admission': data,
+                 'smoke': {'finite_gradient_checks': 1}, 'optimizer_state_resume_exercised': False})
+    return adapter, receipt, model, lock
+
+
+@pytest.mark.parametrize('task', ['router', 'vision'])
+def test_packet_is_fixed_four_inputs_two_groups_and_contains_no_targets_or_assistants(tmp_path, monkeypatch, task):
+    _, _, packet_root = owned_fixture(tmp_path, monkeypatch, task)
+    packet, selected = evaluate.verify_packet(packet_root, task)
+    assert packet['selected_cases'] == 4 and packet['actual_groups'] == 2
+    assert packet['split_counts'] == {split: 2 for split in evaluate.SPLITS}
+    assert all(row['split'] != 'train' for row in selected['inputs'])
+    assert 'ORACLE_VALUE_NEVER_IN_PACKET' not in (packet_root / 'selected-inputs.json').read_text()
+    assert 'secret_gold' not in (packet_root / 'selected-inputs.json').read_text()
+    assert not any(turn['role'] == 'assistant' for row in selected['inputs'] for turn in row.get('prompt', row.get('messages', [])))
+    assert set(packet['files']) == {name for row in selected['inputs'] for name in row.get('images', [])}
+
+
+@pytest.mark.parametrize('mutation', ['assistant', 'gold_field', 'train_split', 'extra_file', 'image_bytes'])
+def test_packet_rejects_hidden_gold_changed_sources_and_undeclared_inputs(tmp_path, monkeypatch, mutation):
+    _, _, packet_root = owned_fixture(tmp_path, monkeypatch, 'vision')
+    packet = evaluate.read(packet_root / 'input-packet.json')
+    selected = evaluate.read(packet_root / 'selected-inputs.json')
+    if mutation == 'assistant':
+        selected['inputs'][0]['messages'].append({'role': 'assistant', 'content': 'secret'})
+    elif mutation == 'gold_field':
+        selected['inputs'][0]['target'] = {'secret': True}
+    elif mutation == 'train_split':
+        selected['inputs'][0]['split'] = 'train'
+    elif mutation == 'extra_file':
+        evaluate.dump(packet_root / 'expected.json', {'secret': True})
+    else:
+        (packet_root / selected['inputs'][0]['images'][0]).write_bytes(b'changed')
+    evaluate.dump(packet_root / 'selected-inputs.json', selected)
+    packet['selection_sha256'] = evaluate.digest(packet_root / 'selected-inputs.json')
+    evaluate.dump(packet_root / 'input-packet.json', packet)
+    with pytest.raises(ValueError):
+        evaluate.verify_packet(packet_root, 'vision')
+
+
+def test_capsule_admission_preserves_partial_training_status_and_never_invents_resume(tmp_path, monkeypatch):
+    adapter, report, model, lock = capsule_fixture(tmp_path, monkeypatch)
+    result = evaluate.verify_capsule('router', adapter, report, model, lock)
+    assert result['optimizer_steps'] == 2 and result['adapter_weights_changed'] is True
+    assert result['training_status'] == 'partial_time_budget'
+    assert result['optimizer_state_resume_exercised'] is False and result['qualified'] is False
+
+
+@pytest.mark.parametrize('mutation', ['weights', 'zero_steps', 'unchanged', 'no_reload', 'no_finite_step', 'environment', 'undeclared'])
+def test_capsule_rejects_tamper_and_untrained_or_unproven_adapter(tmp_path, monkeypatch, mutation):
+    adapter, report_path, model, lock = capsule_fixture(tmp_path, monkeypatch)
+    capsule = evaluate.read(adapter / 'adapter-capsule.json')
+    report = evaluate.read(report_path)
+    if mutation == 'weights':
+        (adapter / 'adapter_model.safetensors').write_bytes(b'tampered')
+    elif mutation == 'zero_steps':
+        capsule['optimizer_steps'] = report['global_step'] = 0
+    elif mutation == 'unchanged':
+        capsule['adapter_weights_changed'] = report['adapter_weights_changed'] = False
+    elif mutation == 'no_reload':
+        report['adapter_save_reload_parity'] = False
+    elif mutation == 'no_finite_step':
+        report['smoke']['finite_gradient_checks'] = 0
+    elif mutation == 'environment':
+        report['environment_lock_sha256'] = '0' * 64
+    else:
+        (adapter / 'surprise.py').write_text('DO NOT EXECUTE')
+    evaluate.dump(adapter / 'adapter-capsule.json', capsule)
+    evaluate.dump(report_path, report)
+    with pytest.raises(ValueError):
+        evaluate.verify_capsule('router', adapter, report_path, model, lock)
+
+
+def predict_fixture(tmp_path, monkeypatch, fail=False):
+    root, manifest, packet = owned_fixture(tmp_path, monkeypatch)
+    out = tmp_path / 'predictions'
+    out.mkdir()
+    evaluate.dump(out / 'adapter-admission.json', {'fixture_only': True})
+    calls = []
+    def generate(model, processor, task, row, mode, packet_root, seconds):
+        assert seconds <= 14 and task == 'router'
+        assert not (out / 'scores.json').exists()
+        calls.append((row['id'], mode))
+        if fail and len(calls) == 1:
+            raise RuntimeError('Explicit fixture generation failure')
+        return {'status': 'answered', 'output': json.dumps(TARGET), 'generated_tokens': 8, 'input_tokens': 4}
+    # A prediction stage has no path to the original target streams. Move them
+    # out of their declared location before running the generation callback.
+    moved = tmp_path / 'targets_not_available_to_predict'
+    root.rename(moved)
+    evaluate.predict_pairs('router', packet, out, object(), object(), generate=generate)
+    moved.rename(root)
+    assert len(calls) == 8 and len(set(calls)) == 8
+    return root, manifest, packet, out
+
+
+def test_predictions_close_before_real_shared_grader_and_all_failed_attempts_remain(tmp_path, monkeypatch):
+    root, manifest, packet, out = predict_fixture(tmp_path, monkeypatch, fail=True)
+    assert (out / 'evaluation-closed.json').is_file() and not (out / 'scores.json').exists()
+    result = evaluate.score_closed('router', root, manifest, packet, out)
+    assert result['aggregate']['base']['attempts'] == result['aggregate']['adapter']['attempts'] == 4
+    assert result['aggregate']['base']['exact_targets'] == 3
+    assert result['aggregate']['adapter']['exact_targets'] == 4
+    assert result['actual_groups'] == 2 and result['qualified'] is False
+    assert result['end_to_end_accuracy'] is None
+
+
+def test_fatal_generation_closes_all_eight_paired_attempts_without_retry(tmp_path, monkeypatch):
+    _, _, packet = owned_fixture(tmp_path, monkeypatch)
+    out = tmp_path / 'fatal-predictions'
+    out.mkdir()
+    evaluate.dump(out / 'adapter-admission.json', {'synthetic_fixture_only': True})
+    calls = []
+    class OutOfMemoryError(RuntimeError):
+        pass
+    def generate(*args):
+        calls.append(True)
+        raise OutOfMemoryError('Synthetic exception; no CUDA operation')
+    evaluate.predict_pairs('router', packet, out, object(), object(), generate=generate)
+    rows = [json.loads(line) for line in (out / 'predictions.jsonl').read_text().splitlines()]
+    assert len(calls) == 1 and len(rows) == 8
+    assert sum(row['status'] == 'failed' for row in rows) == 1
+    assert sum(row['status'] == 'not_run_budget' for row in rows) == 7
+    assert evaluate.read(out / 'evaluation-closed.json')['oracle_opened'] is False
+
+
+@pytest.mark.parametrize('mutation', ['prediction', 'selection', 'admission', 'missing_attempt', 'source_identity'])
+def test_score_refuses_any_postclosure_mutation_before_opening_targets(tmp_path, monkeypatch, mutation):
+    root, manifest, packet, out = predict_fixture(tmp_path, monkeypatch)
+    if mutation in ('prediction', 'missing_attempt', 'source_identity'):
+        rows = [json.loads(line) for line in (out / 'predictions.jsonl').read_text().splitlines()]
+        if mutation == 'prediction':
+            rows[0]['output'] = '{}'
+        elif mutation == 'missing_attempt':
+            rows.pop()
+        else:
+            rows[0]['group_id'] = 'wrong-source'
+        (out / 'predictions.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    elif mutation == 'selection':
+        selected = evaluate.read(out / 'selected-inputs.json')
+        selected['inputs'][0]['language'] = 'de'
+        evaluate.dump(out / 'selected-inputs.json', selected)
+    else:
+        evaluate.dump(out / 'adapter-admission.json', {'changed': True})
+    monkeypatch.setattr(evaluate.training, 'grade_closed_probe', lambda *args: pytest.fail('Gold grader accessed before closure verification'))
+    with pytest.raises(ValueError):
+        evaluate.score_closed('router', root, manifest, packet, out)
