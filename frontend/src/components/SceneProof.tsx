@@ -59,6 +59,14 @@ export function SceneProof({ result, drawing }: { result: AgentResult; drawing: 
       <p role="status">{proof.matched ? "Calculation replay matches the recorded answer." : "The recorded answer does not match its calculation. Ask again before using it."}</p>
       {proof.calculation.steps.map(step => <p key={step.query}>{step.operation}: {String(step.value)} {step.unit}</p>)}
       {proof.matched && <>
+        {proof.measurement_replays?.map(measurement => <div key={measurement.object_id}>
+          <p>Measured boundary at the drawing’s declared 1:{measurement.denominator} scale: {measurement.value_m2.toLocaleString(undefined, { maximumFractionDigits: 4 })} m².</p>
+          <p>This scale comes from the source drawing and has not been independently calibrated.</p>
+          <details><summary>Show measurement factors</summary>
+            <p>Boundary area: {measurement.polygon_area_px2.toLocaleString()} image px². Source coordinate factor: {measurement.pdf_to_canonical_determinant.toPrecision(8)}.</p>
+            <p>({measurement.polygon_area_px2.toLocaleString()} ÷ {measurement.pdf_to_canonical_determinant.toPrecision(8)}) × {measurement.metres_per_pdf_point.toPrecision(8)}² = {measurement.value_m2.toLocaleString(undefined, { maximumFractionDigits: 4 })} m². Source paper: {measurement.paper_format}.</p>
+          </details>
+        </div>)}
         {items.length === 0 && <p>No objects were selected. The answer cites the searched page; inspect coverage before accepting a zero.</p>}
         <div className="scene-proof-items">{items.map((item, index) => <div key={item.id}>
           <button className="inline-citation" onClick={() => setFocus(item.id)} aria-pressed={focus === item.id}>View {item.label || item.number || `${item.category} ${index + 1}`}</button>
@@ -68,6 +76,7 @@ export function SceneProof({ result, drawing }: { result: AgentResult; drawing: 
         </div>)}</div>
         {active && <svg role="img" aria-label="Selected source object" viewBox={`${active.canonical_bbox[0]} ${active.canonical_bbox[1]} ${active.canonical_bbox[2] - active.canonical_bbox[0]} ${active.canonical_bbox[3] - active.canonical_bbox[1]}`}>
           <image href={drawing.image_url} width={drawing.width} height={drawing.height} />
+          {!!active.polygon?.length && <polygon data-testid="scene-measurement-boundary" points={active.polygon.map(point => point.join(",")).join(" ")} fill="#18846425" stroke="#13765b" strokeWidth="2" vectorEffect="non-scaling-stroke" />}
         </svg>}
         {canExclude && selectable.length > 0 && <>
           <button className="inspect-button" disabled={busy || !excluded.length || saved !== null} onClick={() => void perform(preview)}>Preview without selected objects</button>

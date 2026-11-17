@@ -78,7 +78,8 @@ export interface SceneProof {
   scene_revision: number;
   meaning: string;
   visual_grounding: string;
-  objects: { id: string; category: string; label: string; number: string; method: string; canonical_bbox: number[]; page_index: number }[];
+  objects: { id: string; category: string; label: string; number: string; method: string; canonical_bbox: number[]; polygon?: number[][]; page_index: number }[];
+  measurement_replays?: { object_id: string; value_m2: number; denominator: number; polygon_area_px2: number; pdf_to_canonical_determinant: number; metres_per_pdf_point: number; paper_format: string; independently_calibrated: boolean }[];
   calculation: SceneCalculation;
 }
 export interface SceneComparison {

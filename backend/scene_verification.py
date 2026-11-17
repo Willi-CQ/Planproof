@@ -5,11 +5,12 @@ Passing this contract verifies execution and references, never visual correctnes
 import hmac
 import json
 import math
+import re
 
 from pydantic import Field
 
 from scene_contracts import Strict, fingerprint
-from scene_query import QueryPlan, execute
+from scene_query import MissingEvidence, QueryPlan, execute
 from scene_store import RevisionConflict
 
 
@@ -37,7 +38,101 @@ def run(scene, plan):
     plan = QueryPlan.model_validate(plan)
     # Verification never invents user assumptions; these must already be explicit
     # in the supplied typed plan and remain visible in the replay receipt.
-    return execute(scene, plan, plan.assumptions, plan.assumption_units)
+    result = execute(scene, plan, plan.assumptions, plan.assumption_units)
+    result['measurement_replays'] = measurement_replays(scene, result)
+    return result
+
+
+def measurement_replays(scene, calculation):
+    """Independently replay bounded source-declared polygon measurements.
+
+    This verifies the derivation using immutable source-page metadata. It cannot
+    independently calibrate the physical drawing or decide net/gross semantics.
+    """
+    from shapely.geometry import Polygon
+    by_id = {obj.id: obj for obj in scene.objects}
+    paper_mm = {'A0': (841, 1189), 'A1': (594, 841), 'A2': (420, 594),
+                'A3': (297, 420), 'A4': (210, 297), 'A5': (148, 210)}
+    results = []
+    def number(value):
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise MissingEvidence('Invalid source-declared measurement factor')
+        return value
+    def same(a, b):
+        return math.isclose(number(a), number(b), rel_tol=1e-8, abs_tol=1e-7)
+    for identifier in calculation['object_ids']:
+        obj = by_id[identifier]
+        encoded = obj.attributes.get('area_derivation')
+        if not encoded or obj.method == 'user':
+            continue  # Explicit corrections are attributed to the user, not geometry.
+        if obj.method != 'geometry' or not isinstance(encoded, str) or len(encoded) > 4096:
+            raise MissingEvidence('Invalid source-declared area derivation')
+        try:
+            data = json.loads(encoded)
+            if not isinstance(data, dict) or data.get('kind') != 'source_declared_pdf_scale':
+                raise ValueError('Unknown derivation')
+            boundary, scale = by_id[data['boundary_id']], by_id[data['scale_anchor_id']]
+            page = by_id['page']
+            attrs = scale.attributes
+            if (boundary.category != 'boundary' or scale.category != 'scale_anchor'
+                    or scale.method != 'printed' or scale.reader != 'native-pdf-scale'
+                    or attrs.get('kind') != 'source_declared_pdf_scale'
+                    or boundary.attributes.get('evidence_invalidated') or scale.attributes.get('evidence_invalidated')):
+                raise ValueError('Unavailable source anchors')
+            source_text = by_id[attrs['scale_text_id']]
+            paper_text = by_id[attrs['paper_text_id']]
+            support = {boundary.id, scale.id, source_text.id, paper_text.id}
+            if not support <= set(obj.evidence_ids) or not {'page', source_text.id, paper_text.id} <= set(scale.evidence_ids):
+                raise ValueError('Missing derivation references')
+            if any(fact.category != 'text' or fact.method != 'printed'
+                   or fact.attributes.get('ocr_proposal') or fact.attributes.get('evidence_invalidated')
+                   or fact.attributes.get('source_clipped') for fact in (source_text, paper_text)):
+                raise ValueError('Source declarations are not visible native text')
+            denominator = number(attrs['denominator'])
+            ratios = {float(value) for value in re.findall(r'(?<![\d.])1\s*:\s*(\d+(?:\.\d+)?)', source_text.label)}
+            paper = attrs['paper_format']
+            if ratios != {denominator} or paper not in paper_mm or not re.search(r'\b'+paper+r'\b', paper_text.label, re.I):
+                raise ValueError('Source declaration differs from scale anchor')
+            for key, locked in [('media_box_width_pt', 'pdf_media_box_width_pt'),
+                                ('media_box_height_pt', 'pdf_media_box_height_pt'), ('user_unit', 'pdf_user_unit')]:
+                if not same(attrs[key], page.attributes[locked]):
+                    raise ValueError('Scale metadata differs from original page')
+            if attrs['user_unit'] != 1 or attrs['paper_tolerance_mm'] != 1.0:
+                raise ValueError('Unsupported source physical units or paper tolerance')
+            actual_paper = sorted(number(attrs[key])*25.4/72 for key in ('media_box_width_pt', 'media_box_height_pt'))
+            if any(abs(actual-expected) > 1.0 for actual, expected in zip(actual_paper, paper_mm[paper])):
+                raise ValueError('Source paper format does not match MediaBox')
+            ideal_determinant = scene.width*scene.height/(number(page.attributes['pdf_view_width_pt'])*number(page.attributes['pdf_view_height_pt']))
+            determinant = number(page.attributes['pdf_to_canonical_determinant'])
+            # MuPDF matrices store float32 coefficients. Bind the actual source
+            # transform to the independently derived frame ratio at that precision.
+            if (not math.isclose(determinant, ideal_determinant, rel_tol=1e-6, abs_tol=1e-9)
+                    or not same(attrs['pdf_to_canonical_determinant'], determinant)
+                    or not same(data['pdf_to_canonical_determinant'], determinant)):
+                raise ValueError('Source coordinate transform differs from page frame')
+            points = obj.polygon
+            if not 3 <= len(points) <= 12001 or fingerprint(points) != fingerprint(boundary.polygon):
+                raise ValueError('Measurement polygon differs from source boundary')
+            if any(len(point) != 2 or any(type(v) not in (int, float) or not math.isfinite(v) for v in point)
+                   or not -1e-6 <= point[0] <= scene.width+1e-6 or not -1e-6 <= point[1] <= scene.height+1e-6 for point in points):
+                raise ValueError('Measurement polygon is outside the selected source')
+            shape = Polygon(points)
+            if not shape.is_valid or shape.interiors:
+                raise ValueError('Invalid or holed measurement polygon')
+            area_px2 = abs(math.fsum(a[0]*b[1]-b[0]*a[1] for a, b in zip(points, [*points[1:], points[0]])))/2
+            metres_per_point = denominator*0.0254/72
+            value = area_px2/determinant*metres_per_point**2
+            if not all((same(data['denominator'], denominator), same(data['metres_per_pdf_point'], metres_per_point),
+                        same(data['polygon_area_px2'], area_px2), same(data['result_m2'], value), same(obj.quantities['m2'], value))):
+                raise ValueError('Recorded area does not reproduce from source polygon and scale')
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise MissingEvidence('Source-declared polygon measurement cannot be replayed') from exc
+        results.append({'object_id': obj.id, 'boundary_id': boundary.id, 'scale_anchor_id': scale.id,
+                        'value_m2': value, 'polygon_area_px2': area_px2, 'denominator': denominator,
+                        'pdf_to_canonical_determinant': determinant, 'metres_per_pdf_point': metres_per_point,
+                        'paper_format': paper, 'scale_basis': 'source_declared_scale',
+                        'independently_calibrated': False})
+    return results
 
 
 def anchors(scene, calculation):
@@ -53,7 +148,9 @@ def anchors(scene, calculation):
                       'evidence_ids': obj.evidence_ids,
                       'basis': {key: value for key, value in obj.attributes.items()
                                 if key in ('quantity_basis', 'boundary_basis', 'ocr_proposal',
-                                           'membership_unresolved', 'evidence_invalidated', 'correction_note')}})
+                                           'membership_unresolved', 'evidence_invalidated', 'correction_note',
+                                           'area_basis', 'area_derivation', 'scale_source', 'kind',
+                                           'denominator', 'paper_format', 'scale_text_id', 'paper_text_id')}})
     return items
 
 
@@ -76,6 +173,7 @@ def verify(scene, request):
             'source_sha256': scene.source_sha256, 'scene_key': scene.key,
             'scene_revision': scene.revision, 'calculation': replay,
             'objects': anchors(scene, replay), 'coverage': [c.model_dump() for c in scene.coverage],
+            'measurement_replays': replay['measurement_replays'],
             'warnings': scene.warnings, 'visual_grounding': 'requires_independent_review',
             'model_calls': 0, 'scene_modified': False}
 
