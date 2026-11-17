@@ -1,0 +1,247 @@
+"""CPU admission/compute/resume regressions; run only on the remote worker."""
+from copy import deepcopy
+import json
+from pathlib import Path
+import re
+
+import pytest
+from jsonschema.exceptions import ValidationError
+
+from tools import free_agent_train as train
+
+
+def dataset_fixture(tmp_path, task="router"):
+    files = {}
+    target = {"operation": "read_text", "scope": {}, "exclusions": [], "quantity_basis": None,
+              "steps": [{"tool": "read_text", "arguments": {"query": "104"}}],
+              "escalation": "none", "abstain_reason": None}
+    parameters = {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"], "additionalProperties": False}
+    contract = {"tools": {"read_text": {"description": "Synthetic fixture tool", "parameters": parameters}},
+                "router_target_schema": {"type": "object"}, "vision_target_schema": {"type": "object"}}
+    def put(relative, content):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        files[relative] = train.environment.digest(path)
+        return path
+    put("tool-contract.json", json.dumps(contract))
+    rows = {}
+    for index, split in enumerate(train.SPLITS):
+        source = f"sources/{index}.png"
+        spec = f"sources/{index}.json"
+        put(source, f"NOT PNG DATA: source-binding engineering fixture {index}")
+        put(spec, json.dumps({"fixture": index}))
+        row = {"id": f"fixture-{index}", "group_id": f"owned-fixture-{index}", "scene_family": f"topology-style-{index}",
+               "split": split, "language": "en", "target": deepcopy(target), "label_status": "executable_gold",
+               "provenance": {"origin": train.ORIGIN, "license": "CC0-1.0", "rights_declaration": "Owned synthetic engineering fixture",
+                              "label_method": "executable_synthetic_gold", "review_status": "synthetic_oracle", "not_stoa": True,
+                              "source_path": source, "source_sha256": files[source], "scene_spec_path": spec,
+                              "scene_spec_sha256": files[spec], "tool_contract_sha256": files["tool-contract.json"]}}
+        if task == "router":
+            row.update(available_tools=["read_text"], prompt=[{"role": "user", "content": "Read room label 104."}],
+                       completion=[{"role": "assistant", "content": json.dumps(target)}])
+        else:
+            row.update(images=[source], messages=[{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "Read this label"}]},
+                                                {"role": "assistant", "content": json.dumps(target)}])
+        rows[split] = row
+        put(f"{task}/{split}.jsonl", json.dumps(row) + "\n")
+    manifest = {"schema": "planproof-owned-data-v1", "protocol": "planproof-owned-data-v1", "generator": train.ORIGIN,
+                "generator_sha256": train.environment.digest(Path(train.__file__).with_name("free_agent_data.py")),
+                "files": files, "tool_contract_path": "tool-contract.json", "contract_sha256": files["tool-contract.json"]}
+    path = tmp_path / "manifest.json"
+    train.environment.dump(path, manifest)
+    return rows, manifest, path
+
+
+def rewrite(tmp_path, rows, manifest, path, task="router"):
+    for split, row in rows.items():
+        relative = f"{task}/{split}.jsonl"
+        (tmp_path / relative).write_text(json.dumps(row) + "\n", encoding="utf-8")
+        manifest["files"][relative] = train.environment.digest(tmp_path / relative)
+    train.environment.dump(path, manifest)
+
+
+@pytest.mark.parametrize("task", ["router", "vision"])
+def test_only_train_projection_is_admitted_after_all_group_checks(tmp_path, task):
+    rows, _, path = dataset_fixture(tmp_path, task)
+    admitted, receipt = train.admit_data(task, tmp_path, path)
+    assert admitted == [rows["train"]]
+    assert receipt["split_counts"] == {split: 1 for split in train.SPLITS}
+    assert receipt["independent_human_review"] is False
+    assert receipt["evaluation_source_used"] is False
+
+
+@pytest.mark.parametrize("field", ["group_id", "scene_family", "source_sha256", "scene_spec_sha256"])
+def test_group_family_and_source_aliases_cannot_cross_splits(tmp_path, field):
+    rows, manifest, path = dataset_fixture(tmp_path)
+    first, second = rows["train"], rows["training_source_validation"]
+    if field in ("group_id", "scene_family"):
+        second[field] = first[field]
+    else:
+        source_key = "source_path" if field == "source_sha256" else "scene_spec_path"
+        second["provenance"][source_key] = first["provenance"][source_key]
+        second["provenance"][field] = first["provenance"][field]
+    rewrite(tmp_path, rows, manifest, path)
+    with pytest.raises(ValueError, match="Cross-split"):
+        train.admit_data("router", tmp_path, path)
+
+
+@pytest.mark.parametrize("change", ["stoa", "teacher", "human", "rights", "unexpected_key", "gold_mismatch", "unknown_tool", "bad_arguments"])
+def test_reference_drafts_fake_review_keys_and_invalid_tools_are_rejected(tmp_path, change):
+    rows, manifest, path = dataset_fixture(tmp_path)
+    row = rows["train"]
+    if change == "stoa":
+        row["provenance"]["origin"] = "stoa-evaluation"
+    elif change == "teacher":
+        row["provenance"]["label_method"] = "model_draft"
+    elif change == "human":
+        row["provenance"]["review_status"] = "independently_reviewed"
+    elif change == "rights":
+        row["provenance"]["rights_declaration"] = ""
+    elif change == "unexpected_key":
+        row["expected_answer"] = 99
+    elif change == "gold_mismatch":
+        row["completion"][0]["content"] = "{}"
+    else:
+        row["target"]["steps"][0]["tool" if change == "unknown_tool" else "arguments"] = "invented_tool" if change == "unknown_tool" else {"query": "104", "invented": True}
+        row["completion"][0]["content"] = json.dumps(row["target"])
+    rewrite(tmp_path, rows, manifest, path)
+    with pytest.raises((ValueError, ValidationError)):
+        train.admit_data("router", tmp_path, path)
+
+
+def test_registry_and_generator_cannot_be_changed_after_freeze(tmp_path):
+    _, manifest, path = dataset_fixture(tmp_path)
+    (tmp_path / "sources/0.png").write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="file/hash"):
+        train.admit_data("router", tmp_path, path)
+    manifest["generator_sha256"] = "f" * 64
+    train.environment.dump(path, manifest)
+    with pytest.raises(ValueError, match="generator identity"):
+        train.admit_data("router", tmp_path, path)
+
+
+def ledger_fixture(tmp_path):
+    path = tmp_path / "ledger.json"
+    train.environment.dump(path, {"schema": "planproof-training-ledger-v1", "paid_spend_eur": 0,
+                                 "free_quota_verified": True, "quota_observed_at": "2026-11-17T00:00:00Z",
+                                 "training_device_seconds_max": 7200, "development_device_seconds_max": 21600,
+                                 "reserved_final_device_seconds": 7200, "other_development_device_seconds": 0, "attempts": []})
+    return path
+
+
+def test_both_training_admissions_reserve_full_device_time_even_on_failure(tmp_path):
+    path = ledger_fixture(tmp_path)
+    first = train.reserve_attempt(path, "router", "a" * 64, 2)
+    train.finish_attempt(path, first["id"], "failed", 1, {"reason": "engineering fixture failure"})
+    train.reserve_attempt(path, "vision", "b" * 64, 2)
+    assert sum(a["reserved_device_seconds"] for a in train.read_json(path)["attempts"]) == 7200
+    with pytest.raises(ValueError, match="two overall"):
+        train.reserve_attempt(path, "router", "c" * 64, 2)
+
+
+def test_smoke_resume_is_the_same_attempt_and_cannot_change_binding(tmp_path):
+    path = ledger_fixture(tmp_path)
+    first = train.reserve_attempt(path, "vision", "a" * 64, 2)
+    train.finish_attempt(path, first["id"], "smoke_complete", 50, {})
+    with pytest.raises(ValueError, match="same admitted"):
+        train.reserve_attempt(path, "vision", "different", 2, first["id"])
+    resumed = train.reserve_attempt(path, "vision", "a" * 64, 2, first["id"])
+    assert resumed["elapsed_wall_seconds"] == 50
+    assert len(train.read_json(path)["attempts"]) == 1
+
+
+def test_exhausted_attempt_cannot_use_final_reserve(tmp_path):
+    path = ledger_fixture(tmp_path)
+    first = train.reserve_attempt(path, "router", "a" * 64, 2)
+    train.finish_attempt(path, first["id"], "interrupted", 1800, {})
+    with pytest.raises(ValueError, match="wall limit exhausted"):
+        train.reserve_attempt(path, "router", "a" * 64, 2, first["id"])
+    ledger = train.read_json(path)
+    ledger["other_development_device_seconds"] = 19000
+    train.environment.dump(path, ledger)
+    with pytest.raises(ValueError, match="final reserve"):
+        train.reserve_attempt(path, "vision", "b" * 64, 2)
+
+
+def test_missing_quota_or_single_gpu_accounting_fails_closed(tmp_path):
+    path = ledger_fixture(tmp_path)
+    with pytest.raises(ValueError, match="two allocated"):
+        train.reserve_attempt(path, "router", "a" * 64, 1)
+    ledger = train.read_json(path)
+    ledger["free_quota_verified"] = False
+    train.environment.dump(path, ledger)
+    with pytest.raises(ValueError, match="quota"):
+        train.reserve_attempt(path, "router", "a" * 64, 2)
+
+
+def test_resume_requires_full_state_and_hash_binding(tmp_path):
+    for name in ("adapter_config.json", "adapter_model.safetensors", "optimizer.pt", "scheduler.pt", "scaler.pt", "rng_state.pth"):
+        (tmp_path / name).write_text("NOT A CHECKPOINT: metadata engineering fixture")
+    train.environment.dump(tmp_path / "trainer_state.json", {"global_step": 1})
+    receipt = train.checkpoint_binding(tmp_path, "a" * 64)
+    assert receipt["scaler_saved"]
+    train.verify_checkpoint(tmp_path, "a" * 64)
+    with pytest.raises(ValueError, match="another model"):
+        train.verify_checkpoint(tmp_path, "b" * 64)
+    (tmp_path / "optimizer.pt").write_text("modified")
+    with pytest.raises(ValueError, match="identity changed"):
+        train.verify_checkpoint(tmp_path, "a" * 64)
+
+
+def test_adapter_only_export_is_not_resumable(tmp_path):
+    (tmp_path / "adapter_model.safetensors").write_bytes(b"engineering fixture")
+    with pytest.raises(ValueError, match="resume state"):
+        train.checkpoint_binding(tmp_path, "a" * 64)
+
+
+def test_model_recipes_do_not_quantize_qwen35_or_train_vision_encoder():
+    router, vision = train.config("router"), train.config("vision")
+    assert router["quantization"] == "nf4_double"
+    assert vision["quantization"] is None
+    assert vision["freeze_visual"] and vision["freeze_projector"]
+    assert vision["assistant_only_loss"] and not vision["bf16"]
+    assert vision["job_wall_seconds"] == 1800
+    assert re.fullmatch(vision["target_modules"], "model.language_model.layers.0.linear_attn.in_proj_qkv")
+    assert not re.fullmatch(vision["target_modules"], "model.visual.blocks.0.attn.q_proj")
+
+
+def test_cli_guard_runs_before_any_heavy_model_import(monkeypatch, tmp_path):
+    args = train.cli(["--task", "router", "--data-root", str(tmp_path), "--manifest", str(tmp_path / "manifest.json"),
+                      "--model-root", str(tmp_path), "--environment-lock", str(tmp_path / "lock.json"),
+                      "--quota-ledger", str(tmp_path / "ledger.json"), "--out", str(tmp_path / "output")])
+    def denied():
+        raise RuntimeError("remote-only engineering fixture")
+    monkeypatch.setattr(train.environment, "remote_guard", denied)
+    with pytest.raises(RuntimeError, match="remote-only"):
+        train.run(args)
+    assert not args.out.exists()
+
+
+def test_actual_tensor_mask_excludes_prompt_image_padding_and_requires_end_turn():
+    torch = pytest.importorskip("torch", reason="Tensor-mask checks require a remote CPU torch installation")
+    class Tokenizer:
+        eos_token_id = 2
+        unk_token_id = None
+        @staticmethod
+        def convert_tokens_to_ids(token):
+            return {"<|image_pad|>": 77, "<|vision_end|>": 80}.get(token)
+    batch = {"input_ids": torch.tensor([[10, 77, 80, 11, 2, 0]]),
+             "labels": torch.tensor([[-100, -100, -100, 11, 2, -100]]),
+             "attention_mask": torch.tensor([[1, 1, 1, 1, 1, 0]]),
+             "pixel_values": torch.zeros((1, 3, 2, 2)), "image_grid_thw": torch.tensor([[1, 16, 16]])}
+    allowed = torch.tensor([[0, 0, 0, 1, 1, 0]])
+    report = train.validate_loss_batch(batch, allowed, Tokenizer(), train.config("vision"))
+    assert report["supervised_tokens"] == 2
+    changed = {key: value.clone() for key, value in batch.items()}
+    changed["labels"][0, 0] = 10
+    with pytest.raises(ValueError, match="mask differs"):
+        train.validate_loss_batch(changed, allowed, Tokenizer(), train.config("vision"))
+    changed = {key: value.clone() for key, value in batch.items()}
+    changed["labels"][0, 1] = 77
+    with pytest.raises(ValueError, match="Image boundary"):
+        train.validate_loss_batch(changed, torch.tensor([[0, 1, 0, 1, 1, 0]]), Tokenizer(), train.config("vision"))
+    changed = {key: value.clone() for key, value in batch.items()}
+    changed["labels"][0, 4] = -100
+    with pytest.raises(ValueError, match="end-of-turn"):
+        train.validate_loss_batch(changed, torch.tensor([[0, 0, 0, 1, 0, 0]]), Tokenizer(), train.config("vision"))

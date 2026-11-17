@@ -22,7 +22,7 @@ PINS = {
     "torch": "2.8.0+cu126", "torchvision": "0.23.0+cu126",
     "transformers": "5.18.0", "trl": "1.15.0", "peft": "0.21.3",
     "accelerate": "1.16.0", "bitsandbytes": "0.50.2", "datasets": "4.8.0",
-    "safetensors": "0.8.0", "huggingface-hub": "1.31.0", "Pillow": "12.0.0",
+    "safetensors": "0.8.0", "huggingface-hub": "1.31.0", "Pillow": "12.0.0", "jsonschema": "4.25.1",
 }
 MODELS = {
     "router": {"model_id": "Qwen/Qwen3-1.7B", "revision": "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
