@@ -319,11 +319,25 @@ def main():
         # Its new .pth file is not processed until the next Python startup, so
         # make the source-layout package explicit for the actual app smoke.
         sys.path.insert(0, str(source / 'feedback/src'))
+        selected=os.getenv('QUALIFICATION_RUNTIME_STAGES','compiler,ocr,http').split(',')
+        if not selected or set(selected)-{'compiler','ocr','http'}:
+            raise ValueError('Unknown runtime smoke stage selection')
+        receipt['selected_stages']=selected
+        if selected==['ocr']:
+            (source/'.artifacts').mkdir(exist_ok=True)
+            receipt['stages']['ocr_lint']=helper.command(
+                [sys.executable,'-m','ruff','check','backend/scene_ocr.py','backend/test_scene_native_qualification.py','tools/qualification_runtime_smoke.py'],
+                source,out/'ocr-lint.log',timeout=60)
+            receipt['stages']['ocr_regressions']=helper.command(
+                [sys.executable,'-m','pytest','backend/test_scene_native_qualification.py','backend/test_scene_offline.py','-q','--tb=short'],
+                source,out/'ocr-regressions.log',timeout=300)
         with tempfile.TemporaryDirectory(prefix='planproof-actual-runtime-') as temporary:
             scratch = Path(temporary)
             for name, operation in [('compiler', lambda: compiler_smoke(source, out, scratch, helper)),
                                     ('ocr', lambda: ocr_smoke(out, scratch, helper)),
                                     ('http', lambda: api_smoke(out, scratch, helper))]:
+                if name not in selected:
+                    continue
                 started = time.monotonic()
                 try:
                     result = operation()
@@ -333,7 +347,7 @@ def main():
                                              'error_type': type(exc).__name__, 'error': str(exc)[:300]}
                     (out / (name + '-failure.txt')).write_text(traceback.format_exc(), encoding='utf-8')
                 helper.dump(out / 'receipt.json', receipt)
-        receipt['status'] = 'completed' if all(receipt['stages'].get(name, {}).get('status') == 'passed' for name in ('compiler', 'ocr', 'http')) else 'failed'
+        receipt['status'] = 'completed' if all(receipt['stages'].get(name, {}).get('status') == 'passed' for name in selected) else 'failed'
     except Exception as exc:
         receipt.update(status='failed', error_type=type(exc).__name__, error=str(exc)[:300])
         (out / 'failure.txt').write_text(traceback.format_exc(), encoding='utf-8')
