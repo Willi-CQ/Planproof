@@ -1,0 +1,178 @@
+"""Private free remote execution harness; never run models/tests on the laptop."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+
+
+ROOT = Path(__file__).resolve().parents[1]
+POLICY = ROOT / "tools/free_agent_policy"
+
+
+def remote_guard():
+    if not all(Path(p).is_dir() for p in ("/kaggle/input", "/kaggle/working")):
+        raise RuntimeError("Private remote Kaggle execution required; no laptop fallback")
+    if os.environ.get("PLANPROOF_FREE_TRAINING_PRIVATE") != "1":
+        raise RuntimeError("Private zero-spend execution attestation required")
+
+
+def dump(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(value, indent=2, allow_nan=False), encoding="utf-8")
+    temporary.replace(path)
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def command(args, log, *, timeout=900, cwd=ROOT, env=None):
+    started = time.monotonic()
+    log = Path(log)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("w", encoding="utf-8") as stream:
+        run = subprocess.run(list(map(str, args)), cwd=cwd, env=env, stdout=stream,
+                             stderr=subprocess.STDOUT, timeout=timeout, check=False)
+    if run.returncode:
+        print(log.read_text(errors="replace")[-4000:], flush=True)
+        raise RuntimeError(f"{log.name}: exit{run.returncode}")
+    return {"seconds": time.monotonic() - started, "returncode": run.returncode}
+
+
+def python311(out):
+    """An isolated remote interpreter; the current Kaggle base is Python3.13."""
+    boot = Path("/tmp/planproof-free-uv")
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(boot)
+    if not (boot / "uv").exists():
+        command([sys.executable, "-m", "pip", "install", "--target", boot, "uv==0.9.11"], out / "uv.log")
+    target = Path("/tmp/planproof-free-python")
+    if not (target / "bin/python").exists():
+        command([sys.executable, "-m", "uv", "venv", "--python", "3.11", target], out / "python311.log", env=env)
+    return target / "bin/python"
+
+
+def cpu_prepare(out, receipt):
+    python = python311(out)
+    receipt["steps"]["app_dependencies"] = command(
+        [python, "-m", "ensurepip"], out / "ensurepip.log")
+    receipt["steps"]["dependencies"] = command(
+        [python, "-m", "pip", "install", "-r", "backend/requirements-scene.txt",
+         "-e", "feedback[test]", "jsonschema==4.23.0", "ruff==0.11.13"], out / "dependencies.log")
+    tests = ["backend", "feedback/tests", *[str(p.relative_to(ROOT)) for p in sorted((ROOT / "tools").glob("test_free_agent*.py"))]]
+    receipt["steps"]["tests"] = command(
+        [python, "-m", "pytest", *tests, "-q", "--disable-warnings", "--tb=short"], out / "tests.log", timeout=900)
+    receipt["steps"]["owned_data"] = command(
+        [python, "tools/free_agent_data.py", "--output", out / "owned-data", "--variants", "24",
+         "--router-train", "3000", "--vision-train", "800"], out / "data.log", timeout=600)
+    receipt["steps"]["dependency_lock"] = command(
+        [python, "tools/free_agent_environment.py", "resolve", "--out", out / "training-environment"],
+        out / "training-resolution.log", timeout=900)
+    receipt["training_ready"] = False
+    receipt["training_gate"] = "Owned data + resolved environment only; GPU finite-gradient/memory/masking still pending"
+
+
+def stream_download(url, path, expected_bytes, expected_sha):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".part")
+    if path.is_file() and path.stat().st_size == expected_bytes and digest(path) == expected_sha:
+        return
+    h = hashlib.sha256()
+    total = 0
+    with urllib.request.urlopen(url, timeout=120) as response, temporary.open("wb") as stream:
+        while block := response.read(4 * 1024 * 1024):
+            total += len(block)
+            if total > expected_bytes:
+                raise ValueError("Downloaded file exceeds pinned metadata size")
+            h.update(block)
+            stream.write(block)
+    if total != expected_bytes or h.hexdigest() != expected_sha:
+        raise ValueError("Downloaded weight/projector does not match publisher identity")
+    temporary.replace(path)
+
+
+def inference_prepare(out, receipt):
+    pins = json.loads((POLICY / "runtime-pins.json").read_text())
+    required = sum(f["bytes"] for m in pins["models"] for f in m["files"])
+    if shutil.disk_usage(out).free < required + 4 * 1024**3:
+        raise RuntimeError("Insufficient disk for pinned inference files and build scratch")
+    receipt["models"] = []
+    for model in pins["models"]:
+        row = {"family": model["family"], "revision": model["quantized_revision"], "files": []}
+        for item in model["files"]:
+            destination = out / "gguf" / model["family"] / item["filename"]
+            url = f"https://huggingface.co/{model['quantized_repository']}/resolve/{model['quantized_revision']}/{item['filename']}"
+            stream_download(url, destination, item["bytes"], item["sha256_from_lfs_metadata"])
+            row["files"].append({"name": item["filename"], "bytes": destination.stat().st_size, "sha256": digest(destination)})
+        receipt["models"].append(row)
+        dump(out / "receipt.json", receipt)
+    source = Path("/tmp/planproof-llama-source")
+    source.mkdir(exist_ok=True)
+    for arguments in (["git", "init"], ["git", "remote", "add", "origin", "https://github.com/ggml-org/llama.cpp.git"],
+                      ["git", "fetch", "--depth", "1", "origin", pins["runtime"]["commit"]], ["git", "checkout", "--detach", "FETCH_HEAD"]):
+        command(arguments, out / ("git-" + arguments[1] + ".log"), cwd=source)
+    # Preserve source for a bounded GPU build if the CPU image has no CUDA toolkit.
+    archive = out / "llama-source.tar"
+    command(["git", "archive", "--format=tar", "--output", archive, "HEAD"], out / "source-archive.log", cwd=source)
+    receipt["runtime_source_sha256"] = digest(archive)
+    nvcc = shutil.which("nvcc")
+    if not nvcc:
+        receipt["runtime_build"] = {"status": "deferred_to_gpu_preflight", "reason": "CPU image has no nvcc"}
+        return
+    receipt["runtime_build"] = build_runtime(source, out)
+
+
+def build_runtime(source, out):
+    build = Path("/tmp/planproof-llama-build")
+    configure = command(["cmake", "-S", source, "-B", build, "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=75",
+                         "-DBUILD_SHARED_LIBS=OFF", "-DLLAMA_BUILD_TESTS=OFF", "-DLLAMA_BUILD_EXAMPLES=OFF",
+                         "-DLLAMA_BUILD_SERVER=ON", "-DCMAKE_BUILD_TYPE=Release"], out / "cmake.log", timeout=120)
+    compile_receipt = command(["cmake", "--build", build, "--target", "llama-server", "-j", "4"], out / "build.log", timeout=600)
+    runtime = out / "llama-runtime"
+    runtime.mkdir(exist_ok=True)
+    shutil.copy2(build / "bin/llama-server", runtime / "llama-server")
+    return {"status": "built_not_gpu_smoked", "configure": configure, "compile": compile_receipt,
+            "server_sha256": digest(runtime / "llama-server")}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", choices=("cpu-prepare", "inference-prepare"), required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args(argv)
+    remote_guard()
+    args.out.mkdir(parents=True, exist_ok=False)
+    receipt = {"stage": args.mode, "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+               "paid_spend_eur": 0, "gpu_requested": False, "inference_performed": False,
+               "training_performed": False, "steps": {}, "qualified": False}
+    try:
+        {"cpu-prepare": cpu_prepare, "inference-prepare": inference_prepare}[args.mode](args.out, receipt)
+        receipt["status"] = "complete"
+    except Exception as exc:
+        receipt["status"] = "failed"
+        receipt["error_type"] = type(exc).__name__
+        receipt["error"] = str(exc)[:500]
+        raise
+    finally:
+        receipt["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        dump(args.out / "receipt.json", receipt)
+        print(json.dumps({"stage": args.mode, "status": receipt["status"], "paid_spend_eur": 0}), flush=True)
+
+
+if __name__ == "__main__":
+    main()

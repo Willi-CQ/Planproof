@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "status": "execution_authorized_pending_remote_checks",
+  "observed_on": "2026-11-17",
+  "purpose": "Preserve PlanProof's full tool-and-evidence workflow with open-weight model providers on free remote compute.",
+  "source_baselines": {
+    "junction_production": "430b9c9",
+    "qualification_engineering": "bf8c439",
+    "qualified_profile": "qualified-v6"
+  },
+  "permissions": {
+    "paid_spend_eur": 0,
+    "paid_provider_fallback": false,
+    "laptop_model_or_test_execution": false,
+    "training_started": false,
+    "remote_jobs_started": false,
+    "production_promotion": false
+  },
+  "compute": {
+    "preferred_platform": "private Kaggle notebooks",
+    "last_observed_hardware": "2 x NVIDIA T4, 16 GiB per device; memory is not pooled",
+    "current_quota": "must_recheck_before_execution",
+    "development_accelerator_hours_max": 6,
+    "validation_accelerator_hours_reserved": 2,
+    "account_charge_unit": "verify from quota delta; record device-hours and wall-hours separately",
+    "budget_charge": "conservatively charge wall-hours multiplied by allocated GPU count until account accounting is verified",
+    "ordinary_cpu_job_minutes_max": 30,
+    "model_job_minutes_max": 60,
+    "training_runs_max": 2,
+    "training_minutes_per_run_max": 60,
+    "development_configurations_max": 4,
+    "validation_finalists_max": 2,
+    "multi_gpu_training": false,
+    "t4_compute_dtype": "float16",
+    "memory_admission": "actual nvidia-smi free bytes govern; marketed16GB is not guaranteed16GiB usable VRAM",
+    "t4_bfloat16": false,
+    "attention_preference": ["sdpa", "eager"],
+    "flash_attention_2_required": false
+  },
+  "development_budget_accelerator_hours": {
+    "resolver_memory_and_contract_preflight": 0.5,
+    "two_unmodified_full_agent_baselines": 1.5,
+    "two_conditional_training_runs_including_smokes": 2.0,
+    "adaptation_evaluation_and_failure_analysis": 1.5,
+    "infrastructure_contingency": 0.5
+  },
+  "configurations": [
+    {
+      "id": "C1",
+      "conductor": "Qwen/Qwen3.5-4B",
+      "vision_specialist": "same pinned weights, separate inspection prompt, serial execution",
+      "adaptation": "none",
+      "initial_load": "Pinned Q4_K_M GGUF plus matching F16 multimodal projector, CUDA SM75 llama.cpp; remote compatibility and parity checks required",
+      "precision_reference": "Publisher scores are not Q4 measurements; no claim of parity with original Gemini/Nemotron",
+      "purpose": "Most practical unified full-agent baseline; measured quantization effects remain unknown"
+    },
+    {
+      "id": "C2",
+      "conductor": "Qwen/Qwen3.5-9B",
+      "vision_specialist": "same pinned weights, separate inspection prompt, serial execution",
+      "adaptation": "none",
+      "initial_load": "Pinned Q4_K_M GGUF plus matching F16 multimodal projector, same runtime/settings as C1; skip if memory or runtime gate fails",
+      "purpose": "Stronger published tool-calling candidate; not assumed to fit or match Gemini"
+    },
+    {
+      "id": "C3",
+      "conductor": "selected frozen C1 or C2 conductor",
+      "front_end_planner": "Qwen/Qwen3-1.7B with one task-specific adapter",
+      "vision_specialist": "selected frozen C1 or C2 vision specialist",
+      "adaptation": "reviewed or executable-gold tool plans, scope and escalation",
+      "purpose": "Improve intent/tool selection while preserving full-agent escalation and evidence checks"
+    },
+    {
+      "id": "C4",
+      "conductor": "selected frozen C1 or C2 conductor",
+      "vision_specialist": "Qwen/Qwen3.5-4B with a conditional vision-task adapter",
+      "adaptation": "FP16 LoRA only after memory/finite-gradient gate; no default Qwen3.5 QLoRA",
+      "purpose": "Owner explicitly requests a major floorplan-model adaptation experiment; retain gold-data, memory, finite-gradient and budget gates"
+    }
+  ],
+  "initial_runtime_limits": {
+    "batch_size": 1,
+    "context_tokens": 8192,
+    "max_new_tokens_per_turn": 1024,
+    "thinking_mode": "explicitly enable the model-native thinking mode for C1/C2; preserve mode in logs and treat truncation as failure, not an answer",
+    "max_agent_turns": 8,
+    "max_executed_tools": 12,
+    "max_images_per_model_call": 2,
+    "image_pixel_limit_per_image": 1048576,
+    "deadline_seconds": 600,
+    "tensor_parallelism": 1,
+    "notes": "Proposed free-GPU profile limits, not measured deployment performance. Log truncation and coverage; do not compare to an uncapped profile without disclosure. Specialist calls remain inside existing inspected-region and tool budgets."
+  },
+  "invariants": [
+    "Model output proposes actions and source observations; deterministic tools compute quantities.",
+    "Preserve source page, crop-to-source transforms, selected IDs, scale provenance and replayable calculations.",
+    "Missing facts, incomplete coverage and unknown scale cannot become zero or guessed dimensions.",
+    "Reject unknown tools, invalid arguments and ungrounded final citations.",
+    "No outbound model endpoint except the explicit job-local open-model provider.",
+    "No auto deployment, default profile change or qualification claim."
+  ],
+  "gates_before_any_model_job": [
+    "Verify free account quota, accelerator availability, terms and network access.",
+    "Freeze model revisions, license notices, package resolver output and runtime source.",
+    "Audit inputs and exclusions; do not admit another cohort to an exhausted development allowance.",
+    "Inspect code/data upload payload; retain existing private destination and separation of evaluator keys.",
+    "Install and run all dependency, hardware, model and application checks only on the remote worker."
+  ]
+}

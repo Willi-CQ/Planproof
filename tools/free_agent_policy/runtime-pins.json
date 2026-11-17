@@ -1,0 +1,135 @@
+{
+  "schema": "planproof-free-agent-runtime-pins-v1",
+  "observed_date_utc": "2026-11-17",
+  "purpose": "Metadata-only preparation for two matched full-agent baselines",
+  "weights_downloaded": false,
+  "file_bytes_independently_hashed": false,
+  "build_performed": false,
+  "inference_performed": false,
+  "training_performed": false,
+  "qualified": false,
+  "execution_proposal": {
+    "hardware": "Kaggle two T4 GPUs, 16GB each; actual environment must be reverified",
+    "model_configurations": 2,
+    "quantization": "Q4_K_M",
+    "role_execution": "Serial conductor and specialist role prompts in one persistent worker initially",
+    "separate_inference_and_training_environments": true,
+    "initial_context_proposal_tokens": 8192,
+    "context_is_not_validated": true,
+    "cpu_or_paid_fallback_authorized": false,
+    "runtime_adapter_smoke_required_before_drawing_inference": true
+  },
+  "models": [
+    {
+      "family": "Qwen3.5-4B",
+      "official_repository": "Qwen/Qwen3.5-4B",
+      "official_revision": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
+      "quantization_publisher": "unsloth",
+      "quantized_repository": "unsloth/Qwen3.5-4B-GGUF",
+      "quantized_revision": "e87f176479d0855a907a41277aca2f8ee7a09523",
+      "publisher_base_commit_independently_verified": false,
+      "metadata_url": "https://huggingface.co/api/models/unsloth/Qwen3.5-4B-GGUF/tree/e87f176479d0855a907a41277aca2f8ee7a09523?recursive=true&expand=true",
+      "files": [
+        {
+          "role": "language_model",
+          "filename": "Qwen3.5-4B-Q4_K_M.gguf",
+          "bytes": 2740937888,
+          "sha256_from_lfs_metadata": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+          "git_pointer_blob_sha1": "4ca59aa028e499c9351f394e844f5e27056e5846"
+        },
+        {
+          "role": "matching_multimodal_projector",
+          "filename": "mmproj-F16.gguf",
+          "bytes": 672423616,
+          "sha256_from_lfs_metadata": "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864",
+          "git_pointer_blob_sha1": "df5eff16338bf924865eb98723fc7ef20eb54e7f"
+        }
+      ],
+      "fit_confidence": "Plausible single-T4 memory fit; not measured. Kernel compatibility, peak VRAM and latency unverified."
+    },
+    {
+      "family": "Qwen3.5-9B",
+      "official_repository": "Qwen/Qwen3.5-9B",
+      "official_revision": "c202236235762e1c871ad0ccb60c8ee5ba337b9a",
+      "quantization_publisher": "unsloth",
+      "quantized_repository": "unsloth/Qwen3.5-9B-GGUF",
+      "quantized_revision": "3885219b6810b007914f3a7950a8d1b469d598a5",
+      "publisher_base_commit_independently_verified": false,
+      "metadata_url": "https://huggingface.co/api/models/unsloth/Qwen3.5-9B-GGUF/tree/3885219b6810b007914f3a7950a8d1b469d598a5?recursive=true&expand=true",
+      "files": [
+        {
+          "role": "language_model",
+          "filename": "Qwen3.5-9B-Q4_K_M.gguf",
+          "bytes": 5680522464,
+          "sha256_from_lfs_metadata": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+          "git_pointer_blob_sha1": "111d9180ac190fcfea6f515887e3c1716ba1bba8"
+        },
+        {
+          "role": "matching_multimodal_projector",
+          "filename": "mmproj-F16.gguf",
+          "bytes": 918166080,
+          "sha256_from_lfs_metadata": "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f",
+          "git_pointer_blob_sha1": "61292b58497f29a508a84d26ee135d60c0aeb62b"
+        }
+      ],
+      "fit_confidence": "Medium for short-context single-T4 memory fit; no runtime/latency claim. Projector and cache memory must be included."
+    }
+  ],
+  "runtime": {
+    "repository": "ggml-org/llama.cpp",
+    "commit": "8b8ca4c98e03d1b9af474db3f00aa23e6918923c",
+    "commit_time_utc": "2026-11-17T14:40:53Z",
+    "commit_url": "https://github.com/ggml-org/llama.cpp/commit/8b8ca4c98e03d1b9af474db3f00aa23e6918923c",
+    "commit_metadata_url": "https://api.github.com/repos/ggml-org/llama.cpp/commits/8b8ca4c98e03d1b9af474db3f00aa23e6918923c",
+    "proposed_build_definitions": ["GGML_CUDA=ON", "CMAKE_CUDA_ARCHITECTURES=75"],
+    "cuda_toolkit_driver_and_compiler_pins": "Pending actual free remote environment inspection; do not assume latest CUDA/vLLM support",
+    "source_evidence": [
+      {
+        "path": "src/models/qwen35.cpp",
+        "git_blob_sha1": "5b05fc63fdd977c6ca67d5cc6f4964f8850f2b93",
+        "bytes": 29082,
+        "observation": "Native dense Qwen3.5 decoder implementation exists; src/llama-arch.cpp registers qwen35."
+      },
+      {
+        "path": "models/templates/Qwen3.5-4B.jinja",
+        "git_blob_sha1": "a585dec894e63da457d9440ec6aa7caa16d20860",
+        "bytes": 7756,
+        "observation": "Native tool-call template contains function and parameter XML tags. Match model metadata template; do not substitute generic JSON or old FunctionGemma framing."
+      },
+      {
+        "path": "ggml/src/ggml-cuda/CMakeLists.txt",
+        "git_blob_sha1": "211a8dac7ac50eea0bb6d3990aa979ec675dee27",
+        "bytes": 11238,
+        "observation": "Source explicitly identifies75 as Turing and includes75-virtual in default architecture selection. This is source-level build support, not a successful T4 build or model smoke."
+      },
+      {
+        "path": "tools/mtmd/models/qwen3vl.cpp",
+        "git_blob_sha1": "ada7a129de8698b6a2de73acffc6e12bede6cd57",
+        "bytes": 6697,
+        "observation": "Qwen visual-projector implementation; tools/mtmd/mtmd.cpp contains PROJECTOR_TYPE_QWEN3VL preprocessing. Actual selected Qwen3.5 projector ingestion remains a required remote smoke."
+      },
+      {
+        "path": "docs/multimodal.md",
+        "git_blob_sha1": "76065aac4d129443ac73536e027d866f91d57c07",
+        "bytes": 5053,
+        "observation": "libmtmd server chat API, explicit mmproj selection and GPU offload documented."
+      },
+      {
+        "path": "docs/function-calling.md",
+        "git_blob_sha1": "787667eea33e739072853d7ace5fa34dc3d91b36",
+        "bytes": 21081,
+        "observation": "Native function-calling integration reference; round-trip parsing and host schema enforcement still require validation."
+      }
+    ],
+    "source_url_pattern": "https://github.com/ggml-org/llama.cpp/blob/8b8ca4c98e03d1b9af474db3f00aa23e6918923c/<path>",
+    "not_verified": [
+      "Successful build on the Kaggle image",
+      "CUDA driver/toolkit and backend feature compatibility",
+      "Quantized checkpoint header and matching projector architecture",
+      "Model byte SHA256 agreement with publisher metadata",
+      "Actual mixed-image/text generation and tool-call round trips",
+      "Peak device/RAM usage, throughput and existing V6 interactive budget adherence",
+      "Q4_K_M drawing-quality parity with BF16 release benchmarks"
+    ]
+  }
+}
