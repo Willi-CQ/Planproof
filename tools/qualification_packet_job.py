@@ -29,12 +29,21 @@ def main():
                        Path('/tmp'), out/'dependencies.log', timeout=300)
         sys.path.insert(0, str(source/'tools'))
         from qualification.review import build_review
+        from qualification.records import source_path
         receipt['source_data_receipt_sha256'] = helper.digest(data/'receipt.json')
         receipt['packets'] = []
         for split in ('development', 'validation', 'final'):
             path = data/(split+'-draft.json')
             manifest = json.loads(path.read_text())
             helper.dump(out/path.name, manifest)
+            for case in manifest['cases']:
+                original = source_path(case, data)
+                if helper.digest(original) != case['source_sha256']:
+                    raise ValueError('Original review source changed')
+                target = out/case['source_path']
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if not target.exists():
+                    shutil.copyfile(original, target)
             if not manifest['cases']:
                 continue
             for role in ('annotation', 'review'):
@@ -51,6 +60,8 @@ def main():
             if path.is_file() and path.suffix in ('.png', '.json'):
                 shutil.copyfile(path, out/('browser-'+path.name))
         helper.dump(out/'packet-instructions.json', json.loads((data/'packet-instructions.json').read_text()))
+        if (data/'source-notices').is_dir():
+            shutil.copytree(data/'source-notices', out/'source-notices')
         (out/'START-HERE.txt').write_text(
             'PlanProof independent source review packet\n\n'
             'These are unsealed proposals, not a qualified benchmark. No answer keys or human reviews are prefilled.\n'
@@ -58,6 +69,9 @@ def main():
             'A different competent reviewer opens final-review.html separately. Each reads the original drawing,\n'
             'records the answer or missing fact, draws the required source anchors, and exports a draft JSON.\n'
             'Neither reviewer should see model predictions or the other review before independent export.\n'
+            'Original files are in sources/ under the exact filename shown by each case. Use the originals\n'
+            'for small details: the embedded browser page is a bounded preview, not the original resolution.\n'
+            'Keep source-notices/ with the drawings for their credit and licensing information.\n'
             'Save each export outside this packet and retain reviewer identity and language attestations.\n'
             'Development and validation packets are separate; keep final sources reserved from inference.\n'
             'Rights, freshness, language quotas, answerability and label disagreements still require adjudication.\n'
@@ -70,9 +84,9 @@ def main():
     helper.dump(out/'receipt.json', receipt)
     if receipt['status'] == 'pending_human_review':
         with zipfile.ZipFile(out/'review-packets.zip', 'w', compression=zipfile.ZIP_DEFLATED) as archive:
-            for path in sorted(out.iterdir()):
-                if path.is_file() and path.suffix != '.zip':
-                    archive.write(path, path.name)
+            for path in sorted(out.rglob('*')):
+                if path.is_file() and path != out/'review-packets.zip':
+                    archive.write(path, path.relative_to(out).as_posix())
     print(json.dumps(receipt), flush=True)
 
 
