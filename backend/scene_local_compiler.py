@@ -172,11 +172,15 @@ class BluelineCompiler:
     def plan(self,question,scene,unit):
         if len(question)>8000:
             raise ValueError('Question exceeds compiler context limit')
-        with self.lock:
+        deadline=time.monotonic()+30
+        if not self.lock.acquire(timeout=30):
+            raise TimeoutError('Local compiler admission exceeded 30 second budget')
+        try:
             if self.process is None or self.process.poll() is not None:
                 self._start()
-            deadline=time.monotonic()+30
             for attempt in range(2):
+                if time.monotonic()>=deadline:
+                    raise TimeoutError('Local compiler exceeded 30 second budget')
                 self.process.stdin.write(json.dumps(raster_request(question))+'\n')
                 self.process.stdin.flush()
                 try:
@@ -190,6 +194,8 @@ class BluelineCompiler:
                     self.close()
                     raise RuntimeError('Local compiler worker failed')
             return None
+        finally:
+            self.lock.release()
 
 
 class LocalCompiler:
