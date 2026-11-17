@@ -15,7 +15,7 @@ from typing import Literal
 
 from google.genai import types
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from gemini_transport import (
     ResilientGeminiTransport,
@@ -190,6 +190,22 @@ class Citation(BaseModel):
 
 class TextAnswerRequired(ValueError):
     """Original transcription strings preserve significant zeros and punctuation."""
+
+
+AREA_MEASUREMENT_REPAIR=(
+    'Area answers require a successful measurement tool and measurement_id. '
+    'Call calculate_area with cited source readings, then submit its returned '
+    'measurement_id and exact value/unit. Never invent an ID; abstain if the source is insufficient.'
+)
+INSPECTION_BATCH_REPAIR=(
+    'Each inspect_regions item needs a non-empty question and exactly one target: '
+    'bbox [x0,y0,x1,y1] in original-page normalized 0..1000 coordinates, or a registered room_id. '
+    'Supply one target, never both. Correct other field types or abstain; do not guess room IDs.'
+)
+
+
+class AreaMeasurementRequired(ValueError):
+    """An area answer skipped its source-bound calculation receipt."""
 
 
 class FinalAnswer(BaseModel):
@@ -1398,9 +1414,7 @@ class DrawingAgent:
                 "mm2",
             }
             if self.request.mode != "direct" and is_area and not measurement_id:
-                raise ValueError(
-                    "Area answers require a successful measurement tool and measurement_id"
-                )
+                raise AreaMeasurementRequired(AREA_MEASUREMENT_REPAIR)
             if measurement_id:
                 measurement = self.measurements.get(measurement_id)
                 if measurement is None:
@@ -1913,8 +1927,8 @@ class DrawingAgent:
                             role="user",
                             parts=[
                                 types.Part.from_text(
-                                    text=str(exc)
-                                    if isinstance(exc, (DelegationRequired,TextAnswerRequired))
+                                    text=AREA_MEASUREMENT_REPAIR if isinstance(exc,AreaMeasurementRequired)
+                                    else str(exc) if isinstance(exc, (DelegationRequired,TextAnswerRequired))
                                     else "Invalid answer format or citation. Use submit_answer with valid supplied image IDs and pixel bounds, or abstain."
                                 )
                             ],
@@ -2034,6 +2048,11 @@ class DrawingAgent:
                         result["instruction"] = str(exc)
                     if isinstance(exc,TextAnswerRequired):
                         result['instruction']=str(exc)
+                    if isinstance(exc,AreaMeasurementRequired):
+                        result['instruction']=AREA_MEASUREMENT_REPAIR
+                    if function.name=='inspect_regions' and isinstance(exc,ValidationError):
+                        result['error_code']='InspectionBatchValidationError'
+                        result['instruction']=INSPECTION_BATCH_REPAIR
                 self.tool_log.append(
                     {
                         "name": function.name,
