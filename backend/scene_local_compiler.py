@@ -57,6 +57,8 @@ def semantic_reason(exc):
         'Unresolved qualifier cannot become a whole-page count':'unresolved_qualifier',
         'Compiler invented a literal source label':'invented_literal_label',
         'Compiler invented a literal source number':'invented_literal_number',
+        'Compiler changed recognized area meaning':'recognized_area_meaning_changed',
+        'The requested area semantics cannot be completely resolved':'unresolved_area_semantics',
     }
     return reasons.get(str(exc),'semantic_contract_rejected')
 

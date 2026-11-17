@@ -33,6 +33,16 @@ class Query(Strict):
     group_by: Literal["category", "label", "parent"] = "category"
     other: Selection | None = None
     text_field: Literal['label','number'] = 'label'
+    area_basis: Literal['generic','printed','net','gross','derived','printed_net','printed_gross','derived_net','derived_gross'] = 'generic'
+    sum_mode: Literal['single_source','aggregate'] = 'single_source'
+
+    @model_validator(mode='after')
+    def quantity_semantics(self):
+        if self.area_basis!='generic' and (self.operation!='sum' or self.quantity!='m2'):
+            raise ValueError('Area basis requires an area sum query')
+        if self.sum_mode!='single_source' and self.operation!='sum':
+            raise ValueError('Aggregate mode requires a sum query')
+        return self
 
 
 class QueryPlan(Strict):
@@ -167,16 +177,17 @@ def execute(scene, plan, user_assumptions=None, user_assumption_units=None):
             if getattr(selection,field) is not None and any(not getattr(o,field) for o in candidates):
                 raise MissingEvidence('The requested attribute has not been established for every candidate: '+field)
     for name, query in plan.queries.items():
+        aggregate=query.operation=='sum' and query.sum_mode=='aggregate'
         # A specific recorded object can be read even when the entire class is
         # incomplete. Aggregate/zero counts still require complete search coverage.
         covers = [c for c in scene.coverage if c.category == query.selection.category and c.status == "searched" and c.scope in ("page", query.selection.within)]
-        explicit = bool(query.selection.ids or query.selection.number or query.selection.label or query.selection.normalized_bbox) and query.operation in ("sum", "select")
+        explicit = not aggregate and bool(query.selection.ids or query.selection.number or query.selection.label or query.selection.normalized_bbox) and query.operation in ("sum", "select")
         if not covers and not explicit:
             raise MissingEvidence("This class has not been completely searched: " + query.selection.category)
-        if query.operation in ('count','group','compare'):
+        if query.operation in ('count','group','compare') or aggregate:
             complete_filters(query.selection)
         objects = selected(scene, query.selection)
-        if (query.selection.number or (query.selection.label and explicit)) and len(objects) != 1:
+        if (query.selection.number or (query.selection.label and explicit) or (query.operation=='sum' and not aggregate)) and len(objects) != 1:
             raise MissingEvidence("The printed room number is absent or ambiguous")
         if (query.selection.within or query.selection.exclude_within) and any(o.category == query.selection.category and o.parent is None for o in scene.objects):
             raise MissingEvidence("Unassigned objects may belong to the requested scope")
@@ -196,11 +207,28 @@ def execute(scene, plan, user_assumptions=None, user_assumption_units=None):
         for obj in objects:
             evidence.update(obj.evidence_ids)
             methods.add(obj.method)
-        if not objects and query.operation in ("sum", "select"):
+        if aggregate and not objects and not evidence:
+            evidence.update(o.id for o in scene.objects if o.category=='page')
+        if not objects and query.operation in ("sum", "select") and not aggregate:
             raise MissingEvidence("No matching quantity/object exists")
         if query.operation == "sum":
             if any(query.quantity not in o.quantities for o in objects):
                 raise MissingEvidence("A selected object's measurement is missing")
+            if query.quantity=='m2':
+                if any(o.quantities['m2']<0 for o in objects):
+                    raise MissingEvidence('A selected area is invalid')
+                if query.area_basis!='generic':
+                    requested=set(query.area_basis.split('_'))
+                    for obj in objects:
+                        recorded=obj.attributes.get('area_basis')
+                        if recorded not in ('generic','net','gross','derived'):
+                            raise MissingEvidence('The requested area basis is not recorded')
+                        if ('net' in requested and recorded!='net') or ('gross' in requested and recorded!='gross'):
+                            raise MissingEvidence('The recorded area basis does not match the request')
+                        if 'printed' in requested and (obj.method!='printed' or recorded=='derived'):
+                            raise MissingEvidence('The requested printed area is not a printed source quantity')
+                        if 'derived' in requested and (obj.method!='geometry' or recorded not in ('derived','net','gross')):
+                            raise MissingEvidence('The requested derived area has no recorded geometric derivation')
             value = sum(o.quantities[query.quantity] for o in objects)
             unit = query.quantity
         elif query.operation == "count":

@@ -79,22 +79,4 @@ def local_plan(question,scene,unit=None):
             q['other']={'category':second}
             return QueryPlan.model_validate({'queries':{'q':q},'unit':'count'})
         return QueryPlan.model_validate({'queries':{'a':query('count',first),'b':query('count',second)},'formula':'a+b','unit':'count'})
-    patterns=[
-        r'(?:what is the (?:net |printed |floor )?area of|area of) (?:room|raum) ('+ROOM_NUMBER+r')(?:\s*\([«"\']?([^()«»"\']+)[»"\']?\))?(?: (?:in|into) (m2|ft2))?',
-        r'wie (?:gross|groß) ist die (?:nettofläche|nettoflaeche|fläche|flaeche) (?:von|des) (?:raum(?:s)?|zimmer(?:s)?) ('+ROOM_NUMBER+r')(?:\s*\([«"\']?([^()«»"\']+)[»"\']?\))?(?: in (m2|ft2))?',
-        r'quelle est la (?:surface|superficie)(?: nette)? de la (?:pièce|piece) ('+ROOM_NUMBER+r')(?:\s*\([«"\']?([^()«»"\']+)[»"\']?\))?(?: en (m2|ft2))?',
-    ]
-    for pattern in patterns:
-        match=re.fullmatch(pattern,text)
-        if not match:
-            continue
-        target=match[3] or unicodedata.normalize('NFKC',unit or 'm2')
-        if target not in ('m2','ft2'):
-            return None
-        selection={'number':match[1]}
-        if match[2]:
-            selection['label']=match[2].strip()
-        q=query('sum','room',**selection)
-        q['quantity']='m2'
-        return QueryPlan.model_validate({'queries':{'q':q},'unit':target})
     return None

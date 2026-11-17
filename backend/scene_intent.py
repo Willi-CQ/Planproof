@@ -344,17 +344,114 @@ def region_text_plan(question,scene,unit=None):
         'interpretation':'rule:source-region-text; selected-page bounds padded by at most 0.005/1000 for authored rounding'})
 
 
+def area_plan(question,scene,unit=None):
+    """Compile source quantities, retaining measurement basis and aggregation."""
+    text=str(question).strip().rstrip(' ?!.')
+    square=r'm[2²]|ft[2²]'
+    english=re.fullmatch(r'(?:(?:what is|give)(?: the)? )?(?P<total>total |sum of (?:the )?)?'
+        r'(?P<modifiers>(?:(?:printed|derived|net|gross|floor) ){0,3})area'
+        r'(?: in (?P<unit>'+square+r'))? of (?P<target>.+)',text,re.I)
+    german=re.fullmatch(r'wie (?:gross|groß) ist die (?P<basis>nettofläche|nettoflaeche|bruttofläche|bruttoflaeche|fläche|flaeche) '
+        r'(?:von|des) (?P<target>.+)',text,re.I)
+    french=re.fullmatch(r'quelle est la (?:surface|superficie)(?: (?P<basis>nette|brute|imprimée|calculée))? de la (?P<target>.+)',text,re.I)
+    finnish=re.fullmatch(r'mikä on huoneen (?P<target>.+) (?:pinta-ala|ala)(?: (?P<unit>'+square+r'))?',text,re.I)
+    rectangular=re.fullmatch(r'calculate the rectangular (?P<target>[a-zÀ-ž][a-zÀ-ž ]{0,50}?) floor area in (?P<unit>'+square+r') from its dimensions',text,re.I)
+    converted=re.fullmatch(r'convert the printed (?P<target>[a-zÀ-ž][a-zÀ-ž ]{0,50}?)(?: area)? (?:in|into) (?P<unit>'+square+r')',text,re.I)
+    total=False
+    output=None
+    if english:
+        words=english['modifiers'].casefold().split()
+        if len(set(words))!=len(words) or {'net','gross'}<=set(words) or {'printed','derived'}<=set(words):
+            return None
+        basis='_'.join(word for word in ('printed','derived','net','gross') if word in words) or 'generic'
+        target=english['target']
+        output=english['unit']
+        total=bool(english['total'])
+    elif german:
+        source=german['basis'].casefold()
+        basis='net' if source.startswith('netto') else 'gross' if source.startswith('brutto') else 'generic'
+        target=german['target']
+    elif french:
+        basis={'nette':'net','brute':'gross','imprimée':'printed','calculée':'derived'}.get((french['basis'] or '').casefold(),'generic')
+        target=french['target']
+    elif finnish:
+        basis='generic'
+        target='room '+finnish['target']
+        output=finnish['unit']
+    elif rectangular or converted:
+        found=rectangular or converted
+        basis='derived' if rectangular else 'printed'
+        target=found['target']
+        output=found['unit']
+    else:
+        return None
+    trailing=re.search(r' (?:in|into|en) ('+square+r')$',target,re.I)
+    if trailing:
+        if output and normalize(output)!=normalize(trailing[1]):
+            return None
+        output=trailing[1]
+        target=target[:trailing.start()]
+    output=normalize(output or unit or 'm2')
+    if output not in ('m2','ft2'):
+        return None
+    aggregate=False
+    if re.match(r'all rooms\b',target,re.I):
+        counted=count_plan('Count '+target,scene,'count')
+        if counted is None or len(counted.queries)!=1 or counted.formula:
+            return None
+        counted_query=next(iter(counted.queries.values()))
+        if counted_query.operation!='count' or counted_query.selection.category!='room':
+            return None
+        selection=counted_query.selection.model_dump()
+        aggregate=True
+    else:
+        number=r'([a-z]?\d+(?:\.\d+)?[a-z]?)'
+        numbered=re.fullmatch(r'(?:room|raum|raums|zimmer|zimmers|pièce|piece) '+number+r'(?:\s*\(([^()]*)\))?',target,re.I)
+        apartment=re.fullmatch(r'apartment (.+)',target,re.I)
+        labelled=literal_room_count('Count '+target)
+        if numbered:
+            selection={'category':'room','number':numbered[1]}
+            if numbered[2] is not None:
+                literal=parenthetical_label(numbered[2])
+                if literal is None:
+                    return None
+                selection['label']=literal
+        elif apartment:
+            raw=apartment[1]
+            quoted=quoted_label(raw)
+            identifier=quoted[0] if quoted and not quoted[1] else raw if re.fullmatch(r'[a-z0-9][a-z0-9.-]{0,63}',raw,re.I) else None
+            if identifier is None:
+                return None
+            resolved=scope_id(scene,'apartment',identifier)
+            if resolved is None:
+                return None
+            selection={'category':'apartment','ids':[resolved]}
+        elif labelled:
+            selection=next(iter(labelled.queries.values())).selection.model_dump()
+        elif re.fullmatch(r'[a-zÀ-ž][a-zÀ-ž ]{0,50}',target,re.I) and any(
+                obj.category=='room' and obj.label.casefold()==target.casefold() for obj in scene.objects):
+            selection={'category':'room','label':target}
+        else:
+            return None
+    # A single apartment total is its own explicit source quantity. It is never
+    # replaced by the sum of whichever constituent rooms happen to be recorded.
+    if total and selection['category']=='room' and not aggregate and 'number' not in selection:
+        return None
+    return QueryPlan.model_validate({'queries':{'q':{'operation':'sum','selection':selection,'quantity':'m2',
+        'area_basis':basis,'sum_mode':'aggregate' if aggregate else 'single_source'}},'unit':output,
+        'interpretation':'rule:source-area; explicit basis and aggregation'})
+
+
 def source_value_plan(question,scene,unit=None):
     if 'page region' in normalize(question):
         return region_text_plan(question,scene,unit)
+    area=area_plan(question,scene,unit)
+    if area is not None:
+        return area
     text=str(question).strip().rstrip(' ?!.')
     number=r'([a-z]?\d+(?:\.\d+)?[a-z]?)'
     label=r'(?:\s*\(([^()]*)\))?'
     patterns=[
-        (r'(?:what is the |give the )?(?:net |printed |floor )?area of (?:room|raum) '+number+label+r'(?: (?:in|into) (m[2²]|ft[2²]))?','m2'),
-        (r'wie (?:gross|groß) ist die (?:nettofläche|nettoflaeche|fläche|flaeche) (?:von|des) (?:raum(?:s)?|zimmer(?:s)?) '+number+label+r'(?: in (m[2²]|ft[2²]))?','m2'),
-        (r'quelle est la (?:surface|superficie)(?: nette)? de la (?:pièce|piece) '+number+label+r'(?: en (m[2²]|ft[2²]))?','m2'),
-        (r'mikä on huoneen '+number+label+r' (?:pinta-ala|ala)(?: (m[2²]|ft[2²]))?','m2'),
         (r'(?:what is the |give the )?(?:printed )?length of (?:room|raum) '+number+label+r'(?: (?:in|into) (m|ft))?','m'),
     ]
     for pattern,quantity in patterns:
@@ -380,6 +477,36 @@ def source_value_plan(question,scene,unit=None):
     return None
 
 
+def guard_area_plan(question,scene,plan,unit=None):
+    """Enforce source-area requirements for rule, local and hosted plans alike."""
+    plan=QueryPlan.model_validate(plan.model_dump() if isinstance(plan,QueryPlan) else plan)
+    normalized=normalize(question)
+    if plan.unit in ('m2','ft2') and any(q.operation=='sum' and q.quantity=='m2' for q in plan.queries.values()):
+        independent=area_plan(question,scene,unit)
+        if independent is not None:
+            def area_meaning(query):
+                meaning=query.model_dump(exclude={'area_basis'})
+                for field in ('label','number'):
+                    if meaning['selection'][field] is not None:
+                        meaning['selection'][field]=meaning['selection'][field].casefold()
+                return meaning
+            if len(plan.queries)!=1 or plan.formula or plan.assumptions:
+                raise ValueError('Compiler changed recognized area meaning')
+            candidate=next(iter(plan.queries.values()))
+            expected=next(iter(independent.queries.values()))
+            if area_meaning(candidate)!=area_meaning(expected) or candidate.area_basis not in ('generic',expected.area_basis):
+                raise ValueError('Compiler changed recognized area meaning')
+            # Legacy known_form runs first and lacks these fields. Restore the
+            # independently parsed requirement instead of dropping its basis.
+            plan=independent
+        elif re.search(r'\b(?:net|gross|printed|derived|nettofläche|nettoflaeche|bruttofläche|bruttoflaeche)\b|'
+                       r'(?:surface|superficie) (?:nette|brute|imprimée|calculée)',normalized):
+            raise ValueError('The requested area semantics cannot be completely resolved')
+    if unit in ('m2','m²','ft2','ft²','m','ft','text','count') and plan.unit!=normalize(unit):
+        raise ValueError('Compiler changed requested unit')
+    return plan
+
+
 def guard_plan(question,scene,plan,unit=None):
     """Reject known semantic mismatches; schema validity alone is insufficient."""
     plan=QueryPlan.model_validate(plan.model_dump() if isinstance(plan,QueryPlan) else plan)
@@ -392,6 +519,7 @@ def guard_plan(question,scene,plan,unit=None):
         if resolved is None:
             raise MissingEvidence('The selected page region has no unique visible printed text/number matching the complete request')
         return resolved
+    plan=guard_area_plan(question,scene,plan,unit)
     if plan.unit=='count':
         # These conditions require explicit source predicates which this compact
         # adapter does not implement. Reject in every wording, not only how-many.

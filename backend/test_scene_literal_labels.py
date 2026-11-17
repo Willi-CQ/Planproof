@@ -105,6 +105,8 @@ def test_printed_quantity_preserves_apostrophes_in_parenthetical_labels(label,re
     scene=inventory(label,'partial')
     scene.objects[2].number='9.44'
     scene.objects[2].quantities={'m2':18}
+    scene.objects[2].method='printed'
+    scene.objects[2].attributes['area_basis']='generic'
     question=f'What is the printed area of room 9.44({rendered}) in m²?'
     plan=source_value_plan(question,scene,'m2')
     assert plan.queries['q'].selection.label==label

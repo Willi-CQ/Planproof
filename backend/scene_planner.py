@@ -58,7 +58,8 @@ def known_form(question, unit=None):
         target_unit = match[2] or unit or 'm2'
         if target_unit not in ('m2','m²','ft2','ft²'):
             return None
-        return QueryPlan.model_validate({'queries':{'q':{'operation':'sum','selection':{'category':'room','label':match[1]},'quantity':'m2'}},'unit':'ft2' if target_unit in ('ft2','ft²') else 'm2'})
+        basis='derived' if dimensions else 'printed' if text.startswith(('what is the printed area of','convert the printed')) else 'generic'
+        return QueryPlan.model_validate({'queries':{'q':{'operation':'sum','selection':{'category':'room','label':match[1]},'quantity':'m2','area_basis':basis}},'unit':'ft2' if target_unit in ('ft2','ft²') else 'm2'})
     return None
 
 
@@ -86,4 +87,5 @@ def hosted_plan(question, scene, complete, unit=None):
     response = complete(PROMPT, json.dumps(payload, ensure_ascii=False), None)
     if response is None:
         return None
-    return QueryPlan.model_validate(response)
+    from scene_intent import guard_area_plan
+    return guard_area_plan(question,scene,QueryPlan.model_validate(response),unit)

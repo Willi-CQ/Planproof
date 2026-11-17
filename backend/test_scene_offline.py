@@ -12,7 +12,7 @@ def scene():
                         objects=[Fact(id='page',category='page',bbox=[0,0,100,100],reader='fixture',method='vector'),
                                  Fact(id='door',category='door',bbox=[10,10,20,20],reader='fixture',method='detected'),
                                  Fact(id='window',category='window',bbox=[30,10,40,20],reader='fixture',method='detected'),
-                                 Fact(id='room',category='room',bbox=[1,1,80,80],reader='fixture',method='printed',number='3.20',label='Balkon',quantities={'m2':12})],
+                                 Fact(id='room',category='room',bbox=[1,1,80,80],reader='fixture',method='printed',number='3.20',label='Balkon',quantities={'m2':12},attributes={'area_basis':'net'})],
                         coverage=[Coverage(category=c,status='searched',reader='fixture') for c in ('door','window')])
 
 

@@ -195,11 +195,12 @@ def answer_scene(page, request, *, observer=None, store=None, detector=None, com
             result['compiler_origin']='hosted_model' if plan is not None else 'unresolved'
         if plan is None:
             raise MissingEvidence('This question cannot be expressed using the recorded drawing facts')
-        if offline_enabled():
-            from scene_intent import guard_plan
+        if offline_enabled() or any(q.operation=='sum' and q.quantity=='m2' for q in plan.queries.values()):
+            from scene_intent import guard_area_plan,guard_plan
             from scene_local_compiler import semantic_reason
             try:
-                plan=guard_plan(request.question,scene,plan,request.unit)
+                guard=guard_plan if offline_enabled() else guard_area_plan
+                plan=guard(request.question,scene,plan,request.unit)
             except MissingEvidence as exc:
                 result['execution_diagnostics']=execution_refusal(exc)
                 raise

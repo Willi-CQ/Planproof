@@ -17,7 +17,8 @@ def facts():
           ('t1','toilet','r2',''),('k1','kitchen','r1',''),('b1','bathroom','r2','')]
     objects=[Fact(id=identifier,category=category,parent=parent,label=label,
                   number='2.09' if identifier=='r1' else '2.10' if identifier=='r2' else '',
-                  bbox=[1,1,90,90],method='vector',reader='simulated',
+                  bbox=[1,1,90,90],method='printed' if identifier=='r1' else 'vector',reader='simulated',
+                  attributes={'area_basis':'net'} if identifier=='r1' else {},
                   quantities={'m2':12,'m':4} if identifier=='r1' else {}) for identifier,category,parent,label in rows]
     return DrawingScene(key='simulated',source_sha256='simulated',raster_sha256='simulated',
                         page_index=0,width=100,height=100,recipe={},objects=objects,
