@@ -10,6 +10,7 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 import math
+import os
 from pathlib import Path
 import random
 import sys
@@ -438,7 +439,7 @@ def build(output, *, variants=24, router_train=3000, vision_train=800, font_path
     if output.exists() and any(output.iterdir()):
         raise ValueError('Refusing to overwrite an existing synthetic packet')
     output.mkdir(parents=True, exist_ok=True)
-    font_path = Path(font_path or '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')
+    font_path = Path(font_path or os.environ.get('PLANPROOF_FREE_FONT_PATH') or '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')
     if not font_path.is_file():
         raise ValueError('An explicit available Unicode font is required; no fallback download')
     from PIL import __version__ as pillow_version

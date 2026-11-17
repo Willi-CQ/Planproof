@@ -2,6 +2,7 @@
 from copy import deepcopy
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -14,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'backend'))
 import free_agent_data as data  # noqa: E402
 
 
-FONT = Path('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')
+FONT = Path(os.environ.get('PLANPROOF_FREE_FONT_PATH') or '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')
 
 
 def rendered(tmp_path, family=0, variant=0):
@@ -129,7 +130,9 @@ def test_tool_subset_is_actual_drawing_agent_schema():
 def test_build_manifests_bind_all_streams_sources_and_draft_admission(tmp_path, monkeypatch):
     output = tmp_path / 'packet'
     monkeypatch.setattr(data, 'require_remote', lambda path: Path(path))
-    manifest = data.build(output, variants=1, router_train=8, vision_train=8, font_path=FONT)
+    monkeypatch.setenv('PLANPROOF_FREE_FONT_PATH', str(FONT))
+    manifest = data.build(output, variants=1, router_train=8, vision_train=8)
+    assert manifest['render']['font_sha256'] == data.digest(FONT.read_bytes())
     assert manifest['tool_contract_path'] == 'tool-contract.json'
     contract = json.loads((output / manifest['tool_contract_path']).read_text(encoding='utf-8'))
     assert data.digest(contract) == manifest['contract_sha256']
@@ -174,6 +177,13 @@ def test_remote_guard_and_bounds_fail_before_rendering(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, 'is_dir', lambda unused: False)
     with pytest.raises(RuntimeError, match='remote worker'):
         data.require_remote(tmp_path)
+
+
+def test_explicit_unavailable_font_does_not_fall_back_or_download(tmp_path, monkeypatch):
+    monkeypatch.setattr(data, 'require_remote', lambda path: Path(path))
+    monkeypatch.setenv('PLANPROOF_FREE_FONT_PATH', str(tmp_path / 'missing-pinned-font.ttf'))
+    with pytest.raises(ValueError, match='explicit available Unicode font'):
+        data.build(tmp_path / 'packet', variants=1, router_train=1, vision_train=1)
 
 
 def test_rendered_source_spec_hash_changes_when_observation_is_tampered(tmp_path):
