@@ -315,6 +315,10 @@ def main():
             [sys.executable, '-m', 'pip', 'install', '-r', 'backend/requirements-scene.txt', '-e', 'feedback[test]'],
             source, out / 'dependencies.log', timeout=900)
         sys.path.insert(0, str(source / 'backend'))
+        # The editable dependency was installed after this interpreter started.
+        # Its new .pth file is not processed until the next Python startup, so
+        # make the source-layout package explicit for the actual app smoke.
+        sys.path.insert(0, str(source / 'feedback/src'))
         with tempfile.TemporaryDirectory(prefix='planproof-actual-runtime-') as temporary:
             scratch = Path(temporary)
             for name, operation in [('compiler', lambda: compiler_smoke(source, out, scratch, helper)),
