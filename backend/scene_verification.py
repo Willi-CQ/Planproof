@@ -157,7 +157,8 @@ def anchors(scene, calculation):
                                 if key in ('quantity_basis', 'boundary_basis', 'ocr_proposal',
                                            'membership_unresolved', 'evidence_invalidated', 'correction_note',
                                            'area_basis', 'area_derivation', 'scale_source', 'kind',
-                                           'denominator', 'paper_format', 'scale_text_id', 'paper_text_id')}})
+                                           'denominator', 'paper_format', 'scale_text_id', 'paper_text_id',
+                                           'clip_containment', 'clip_bounds_json')}})
     return items
 
 
