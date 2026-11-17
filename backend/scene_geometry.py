@@ -3,6 +3,7 @@
 Paths are geometry proposals, never room labels. Open strokes, Bezier curves,
 holes, clipped boundaries and self intersections are not silently filled.
 """
+import json
 import math
 
 import pymupdf
@@ -98,6 +99,31 @@ def _canonical_shape(ring, matrix, page):
     return shape
 
 
+def _clip_shape(path, matrix):
+    """Full clip geometry, not its bounding rectangle or a repaired polygon.
+
+    PDF clipping implicitly closes subpaths. Clip bounds may exceed the crop;
+    unlike room polygons they must not be rejected for covering the whole page.
+    Unknown, curved, compound or holed clips remain unsupported.
+    """
+    rings = _path_rings({**path, 'type': 'f'})
+    if len(rings) != 1 or not 4 <= len(rings[0]) <= 1025:
+        return None
+    points = [tuple(pymupdf.Point(*point) * matrix) for point in rings[0]]
+    if any(not math.isfinite(value) for point in points for value in point):
+        return None
+    shape = Polygon(points)
+    return shape if shape.is_valid and not shape.interiors and shape.area > 0 else None
+
+
+def _clip_metadata(clips):
+    if not clips:
+        return {}
+    return {'clip_containment': 'Whole source polygon contained in every active straight single-ring PDF clip',
+            'clip_bounds_json': json.dumps([{'level': level, 'bbox': [round(value, 8) for value in shape.bounds]}
+                                           for level, shape in clips], sort_keys=True, separators=(',', ':'))}
+
+
 class BoundaryRegions(list):
     """Complete explicit paths, with bounded fallback availability recorded."""
     def __init__(self):
@@ -122,12 +148,12 @@ def boundary_regions(page):
         shapes, segments, clips = [], [], []
         for path in paths:
             level = path.get('level', 0)
-            clips = [clip for clip in clips if clip < level]
+            clips = [(clip_level, shape) for clip_level, shape in clips if clip_level < level]
             if path.get('type') == 'clip':
-                clips.append(level)
+                clips.append((level, _clip_shape(path, matrix)))
                 continue
-            if path.get('type') == 'group' or clips:
-                continue  # Clipped painted paths are not full source enclosures.
+            if path.get('type') == 'group' or len(clips) > 32 or any(shape is None for _, shape in clips):
+                continue
             opacity = path.get('fill_opacity') if 'f' in path.get('type', '') else path.get('stroke_opacity')
             if not isinstance(opacity, (float, int)) or opacity <= 0:
                 continue
@@ -135,6 +161,8 @@ def boundary_regions(page):
             members = [shape for ring in rings if (shape := _canonical_shape(ring, matrix, page)) is not None]
             if rings and len(members) != len(rings):
                 continue  # A clipped/invalid component cannot erase a possible hole.
+            if any(not clip.covers(shape) for shape in members for _, clip in clips):
+                continue  # Never intersect a cut path into a new room boundary.
             nested = any(shape is not other and (shape.covers(other) or other.covers(shape))
                          for shape in members for other in members)
             # Our scene polygon field is a single ring: retaining only the
@@ -142,7 +170,7 @@ def boundary_regions(page):
             for shape in members:
                 if any(shape is not other and (shape.covers(other) or other.covers(shape)) for other in members):
                     continue
-                shapes.append((shape, 'explicit closed PDF path'))
+                shapes.append((shape, 'explicit closed PDF path', _clip_metadata(clips)))
             if nested:
                 continue
             if any(item[0] not in ('l', 're', 'qu') for item in path['items']):
@@ -153,7 +181,9 @@ def boundary_regions(page):
                         continue
                     first, last = item[1] * matrix, item[2] * matrix
                     if first != last and all(0 <= p.x <= page.width and 0 <= p.y <= page.height for p in (first, last)):
-                        segments.append(LineString([(first.x, first.y), (last.x, last.y)]))
+                        segment = LineString([(first.x, first.y), (last.x, last.y)])
+                        if all(clip.covers(segment) for _, clip in clips):
+                            segments.append(segment)
         diagnostics = []
         if len(segments) > BOUNDARY_LIMITS['segments']:
             diagnostics.append(BoundaryBudgetExceeded('segments', len(segments)).diagnostic())
@@ -164,14 +194,15 @@ def boundary_regions(page):
                 faces = []
             for shape in faces:
                 if not shape.interiors and shape.is_valid and 16 < shape.area < page.width * page.height * .98:
-                    shapes.append((shape, 'closed face from explicit PDF line segments'))
+                    shapes.append((shape, 'closed face from explicit PDF line segments',
+                                   {'clip_containment': 'Every original boundary segment wholly contained in its active PDF clips'}))
         result, seen = BoundaryRegions(), set()
         result.diagnostics = diagnostics
-        for shape, basis in shapes:
+        for shape, basis, clip_attributes in shapes:
             key = tuple(round(value, 4) for point in shape.normalize().exterior.coords for value in point)
             if key in seen:
                 continue
             seen.add(key)
             result.append({'polygon': [[x * 1000 / page.width, y * 1000 / page.height] for x, y in shape.exterior.coords],
-                           'boundary_basis': basis})
+                           'boundary_basis': basis, **clip_attributes})
         return result

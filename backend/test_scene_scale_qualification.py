@@ -15,11 +15,16 @@ def scaled_pdf(rotation=0, crop=True, scale='Scale 1:100', paper='Format A3',
                size=(297, 420), unit=None, hidden=False, kind='closed', printed=None):
     with pymupdf.open() as doc:
         pdf = doc.new_page(width=size[0] * 72 / 25.4, height=size[1] * 72 / 25.4)
-        if kind in ('closed', 'clip_scope'):
+        if kind in ('closed', 'clip_scope', 'clip_contained', 'clip_intersect'):
             pdf.draw_rect([80, 80, 280, 230], color=(0, 0, 0))
             if kind == 'clip_scope':
                 content = pdf.get_contents()[-1]
                 doc.update_stream(content, b'q 0 0 50 50 re W n\n' + doc.xref_stream(content) + b'\nQ')
+            elif kind in ('clip_contained', 'clip_intersect'):
+                content = pdf.get_contents()[-1]
+                width = 220 if kind == 'clip_contained' else 110
+                clip = f'q 70 {pdf.mediabox.height - 240} {width} 170 re W n\n'.encode('ascii')
+                doc.update_stream(content, clip + doc.xref_stream(content) + b'\nQ')
         elif kind == 'filled':
             shape = pdf.new_shape()
             shape.draw_polyline([(80, 80), (280, 80), (280, 230), (80, 230)])
@@ -139,10 +144,34 @@ def test_missing_or_hidden_scale_never_establishes_metric_area(options):
     assert not any(fact.category == 'scale_anchor' for fact in result.objects)
 
 
-@pytest.mark.parametrize('kind', ['clipped', 'clip_scope', 'hole', 'curved', 'open'])
+@pytest.mark.parametrize('kind', ['clipped', 'clip_scope', 'clip_intersect', 'hole', 'curved', 'open'])
 def test_scale_does_not_repair_unsupported_boundaries(kind):
     result = build_scene(scaled_pdf(kind=kind), 0, recipe())
     assert not any(fact.quantities for fact in result.objects if fact.category == 'room')
+
+
+@pytest.mark.parametrize('rotation', [0, 90, 180, 270])
+@pytest.mark.parametrize('kind', ['closed', 'clip_contained'])
+def test_crop_clip_and_content_clip_accept_only_wholly_contained_original_paths(rotation, kind):
+    page = scaled_pdf(rotation=rotation, kind=kind)
+    result = build_scene(page, 0, recipe())
+    room = next(fact for fact in result.objects if fact.category == 'room')
+    boundary = next(fact for fact in result.objects if fact.category == 'boundary' and fact.id in room.evidence_ids)
+    assert room.quantities['m2'] == pytest.approx(200 * 150 * (100 * .0254 / 72) ** 2, rel=1e-6)
+    assert boundary.attributes['boundary_basis'] == 'explicit closed PDF path'
+    assert 'contained in every active' in boundary.attributes['clip_containment']
+    clip_bounds = json.loads(boundary.attributes['clip_bounds_json'])
+    assert len(clip_bounds) >= (2 if kind == 'clip_contained' else 1)
+    assert all(len(row['bbox']) == 4 and isinstance(row['level'], int) for row in clip_bounds)
+
+
+def test_clip_bounds_do_not_replace_unknown_curved_or_holed_clip_geometry():
+    from scene_geometry import _clip_shape
+    rectangle = ('re', pymupdf.Rect(0, 0, 500, 500), 1)
+    hole = ('re', pymupdf.Rect(200, 200, 300, 300), -1)
+    curved = ('c', pymupdf.Point(0, 0), pymupdf.Point(10, 30), pymupdf.Point(30, 10), pymupdf.Point(50, 50))
+    assert _clip_shape({'items': [rectangle, hole], 'scissor': pymupdf.Rect(0, 0, 500, 500)}, pymupdf.Matrix(1, 1)) is None
+    assert _clip_shape({'items': [curved], 'scissor': pymupdf.Rect(0, 0, 500, 500)}, pymupdf.Matrix(1, 1)) is None
 
 
 def test_real_pdf_fill_implicitly_closes_without_inventing_a_stroked_side():

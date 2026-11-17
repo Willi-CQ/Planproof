@@ -67,7 +67,8 @@ def _regions(page, scene):
         if key in seen:
             continue
         seen.add(key)
-        result.append((shape, region.get('boundary_basis', 'Explicit filled PDF polygon')))
+        clip_attributes = {key: region[key] for key in ('clip_containment', 'clip_bounds_json') if key in region}
+        result.append((shape, region.get('boundary_basis', 'Explicit filled PDF polygon'), clip_attributes))
     if len(result) > BOUNDARY_LIMITS['candidates']:
         diagnostic = BoundaryBudgetExceeded('candidates', len(result)).diagnostic()
         scene.warnings.append('Native boundary extraction unavailable: ' + json.dumps(diagnostic, sort_keys=True))
@@ -102,7 +103,7 @@ def read_rooms(page, scene, spans):
     named = [fact for fact in spans if ROOM_NAME.fullmatch(normalized(fact.label))]
     regions = _regions(page, scene)
     walls = dimension_lines(page, walls=True)
-    for shape, _ in list(regions)[:300]:
+    for shape, _, clip_attributes in list(regions)[:300]:
         anchors = [fact for fact in numbered + named if shape.covers(_center(fact))]
         if not 1 < len(anchors) <= 32:
             continue
@@ -113,9 +114,9 @@ def read_rooms(page, scene, spans):
         faces = [shape]
         for cutter in cutters:
             faces = [piece for face in faces for piece in split(face, cutter).geoms]
-        regions.extend((face, 'Explicit enclosing path split at complete PDF wall segments') for face in faces if not face.interiors)
+        regions.extend((face, 'Explicit enclosing path split at complete PDF wall segments', clip_attributes) for face in faces if not face.interiors)
     candidates = []
-    for shape, basis in regions:
+    for shape, basis, clip_attributes in regions:
         contained = [fact for fact in numbered if shape.covers(_center(fact))]
         if not contained:
             contained = [fact for fact in named if shape.covers(_center(fact))]
@@ -125,9 +126,9 @@ def read_rooms(page, scene, spans):
         if shape.area < (anchor.bbox[2] - anchor.bbox[0]) * (anchor.bbox[3] - anchor.bbox[1]) * 4:
             continue  # A small number/name tag is not a room boundary.
         local = [fact for fact in spans if shape.covers(_center(fact))]
-        candidates.append((shape.area, shape, basis, anchor, local))
+        candidates.append((shape.area, shape, basis, anchor, local, clip_attributes))
     used, room_shapes = set(), []
-    for _, shape, basis, anchor, local in sorted(candidates, key=lambda item: item[0]):
+    for _, shape, basis, anchor, local, clip_attributes in sorted(candidates, key=lambda item: item[0]):
         if anchor.id in used or any(shape.equals(previous) for previous in room_shapes):
             continue
         # Overlapping non-nested proposals cannot assign a reliable enclosure.
@@ -139,7 +140,7 @@ def read_rooms(page, scene, spans):
         boundary = Fact(id=object_id('pdf-boundary', 'boundary', list(shape.bounds), shape.wkt), category='boundary',
                         bbox=list(shape.bounds), polygon=[list(point) for point in shape.exterior.coords],
                         label='Original PDF enclosure', method='vector', reader='native-pdf-boundary', evidence_ids=['page'],
-                        attributes={'boundary_basis': basis})
+                        attributes={'boundary_basis': basis, **clip_attributes})
         if not any(fact.id == boundary.id for fact in scene.objects):
             scene.objects.append(boundary)
         quantities, attributes = {}, {'boundary_basis': basis}
@@ -175,16 +176,16 @@ def _apartments(scene, spans, regions):
     anchors = [fact for fact in spans if APARTMENT.fullmatch(normalized(fact.label))]
     scopes = []
     for anchor in anchors:
-        choices = [(shape.area, shape, basis) for shape, basis in regions if shape.covers(_center(anchor))
+        choices = [(shape.area, shape, basis, clip_attributes) for shape, basis, clip_attributes in regions if shape.covers(_center(anchor))
                    and sum(shape.covers(_center(other)) for other in anchors) == 1
                    and any(shape.covers(Polygon(room.polygon)) for room in rooms)]
         if not choices:
             continue
-        _, shape, basis = min(choices, key=lambda item: item[0])
+        _, shape, basis, clip_attributes = min(choices, key=lambda item: item[0])
         fact = Fact(id=object_id('pdf-scope', 'apartment', list(shape.bounds), anchor.label), category='apartment',
                     bbox=list(shape.bounds), polygon=[list(point) for point in shape.exterior.coords], label=anchor.label,
                     number=APARTMENT.fullmatch(normalized(anchor.label))[1], method='vector', reader='native-pdf-scope',
-                    evidence_ids=[anchor.id, 'page'], attributes={'boundary_basis': basis})
+                    evidence_ids=[anchor.id, 'page'], attributes={'boundary_basis': basis, **clip_attributes})
         if not any(existing.id == fact.id for existing in scene.objects):
             scene.objects.append(fact)
             scopes.append((fact, shape))
