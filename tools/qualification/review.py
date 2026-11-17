@@ -35,11 +35,25 @@ def build_review(manifest, source_root, destination, *, role="annotation"):
     if role not in {"annotation", "review"}:
         invalid("Review packet role must be annotation or review")
     public = public_manifest(manifest)
-    cases = [{**case, "preview": preview(case, source_root)} for case in public["cases"]]
+    cached = {}
+    cases = []
+    for case in public["cases"]:
+        identity = (case["source_sha256"], case["page_index"])
+        if identity not in cached:
+            cached[identity] = preview(case, source_root)
+        downloads = []
+        for companion in case.get("companions", []):
+            path = source_path(companion, source_root)
+            if file_hash(path) != companion["source_sha256"]:
+                invalid("Cannot review changed companion source")
+            downloads.append({"name": path.name, "role": companion["role"],
+                              "source_sha256": companion["source_sha256"],
+                              "data": "data:application/octet-stream;base64," + base64.b64encode(path.read_bytes()).decode()})
+        cases.append({**case, "preview": cached[identity], "companion_downloads": downloads})
     payload = {"schema": ANNOTATION_SCHEMA, "manifest_sha256": canonical_hash(public),
                "role": role, "cases": cases}
     serialized = json.dumps(payload, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c")
-    document = REVIEW_HTML.replace("__PAYLOAD__", serialized).replace("__ROLE__", role)
+    document = REVIEW_HTML.replace("__ROLE__", role).replace("__PAYLOAD__", serialized)
     destination = Path(destination)
     if destination.exists():
         invalid("Review destination exists; preserve earlier human work")
@@ -63,7 +77,7 @@ body{font:16px system-ui;margin:0;background:#f5f7f4;color:#183127}header,main{m
 <label><input id="independent" type="checkbox"> I independently checked the supplied source and derived the answers; I did not use candidate predictions.</label>
 <label><input id="notmodel" type="checkbox"> These are my human judgements, not automatically approved generated labels.</label></fieldset>
 <div class="row"><button id="previous">Previous</button><button id="next">Next</button><button id="export">Export human work</button><span id="progress"></span></div><p id="notice" role="status">Pending human review. Save exports regularly; the packet does not transmit data.</p></header>
-<main><h2 id="question"></h2><p id="identity"></p><div class="grid"><div>
+<main><h2 id="question"></h2><p id="identity"></p><div id="companions" class="row"></div><div class="grid"><div>
 <div id="drawing" class="drawing"><img id="picture" alt="Original selected source page"><svg id="anchors" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg></div>
 <small>Drag to mark source evidence. Boxes use normalized original displayed-page coordinates, 0–1000. Mark all relevant regions or one enclosing evidence region; explain the counting convention.</small><button id="clear">Clear source regions</button>
 </div><section><label>Answerability <select id="answerable"><option value="">Not decided</option><option value="yes">Answerable from supplied source</option><option value="no">Unanswerable / clarification required</option></select></label>
@@ -82,7 +96,7 @@ let index=0,start=null,boxes=[];
 const fields=['answerable','expected','answerType','unit','absolute','relative','missing','acceptedMissing','acceptedText','notes','checked'];
 function save(){const c=packet.cases[index],r={case_id:c.id,source_sha256:c.source_sha256,page_index:c.page_index,source_anchors:boxes.map(b=>({bbox:b,source_sha256:c.source_sha256,page_index:c.page_index}))};for(const field of fields)r[field]=byId(field).type==='checkbox'?byId(field).checked:byId(field).value;records.set(c.id,r)}
 function paint(){const svg=byId('anchors');svg.replaceChildren();for(const b of boxes){const rect=document.createElementNS('http://www.w3.org/2000/svg','rect');for(const [key,value]of Object.entries({x:b[0],y:b[1],width:b[2]-b[0],height:b[3]-b[1]}))rect.setAttribute(key,value);svg.appendChild(rect)}}
-function show(){const c=packet.cases[index],r=records.get(c.id)||{};byId('question').textContent=c.question;byId('identity').textContent=`${c.id} · ${c.family} · ${c.language} · ${c.source_path} · page ${c.page_index+1} · SHA256 ${c.source_sha256}`;byId('picture').src=c.preview;boxes=(r.source_anchors||[]).map(a=>a.bbox);for(const field of fields){const e=byId(field);if(e.type==='checkbox')e.checked=!!r[field];else e.value=r[field]??({answerType:c.family==='text'?'text':'numeric',unit:c.unit||'',absolute:0,relative:0}[field]??'')}paint();byId('progress').textContent=`${index+1}/${packet.cases.length}, ${[...records.values()].filter(r=>r.checked).length} checked`;byId('previous').disabled=index===0;byId('next').disabled=index===packet.cases.length-1}
+function show(){const c=packet.cases[index],r=records.get(c.id)||{};byId('question').textContent=c.question;byId('identity').textContent=`${c.id} · ${c.family} · ${c.language} · ${c.source_path} · page ${c.page_index+1} · SHA256 ${c.source_sha256}`;byId('picture').src=c.preview;byId('companions').replaceChildren();for(const item of c.companion_downloads||[]){const link=document.createElement('a');link.href=item.data;link.download=item.name;link.textContent='Save supplied '+item.role+': '+item.name;link.title='SHA256 '+item.source_sha256;byId('companions').appendChild(link)}boxes=(r.source_anchors||[]).map(a=>a.bbox);for(const field of fields){const e=byId(field);if(e.type==='checkbox')e.checked=!!r[field];else e.value=r[field]??({answerType:c.family==='text'?'text':'numeric',unit:c.unit||'',absolute:0,relative:0}[field]??'')}paint();byId('progress').textContent=`${index+1}/${packet.cases.length}, ${[...records.values()].filter(r=>r.checked).length} checked`;byId('previous').disabled=index===0;byId('next').disabled=index===packet.cases.length-1}
 byId('previous').onclick=()=>{save();index--;show()};byId('next').onclick=()=>{save();index++;show()};byId('clear').onclick=()=>{boxes=[];paint();save()};
 const drawing=byId('drawing');function point(e){const r=drawing.getBoundingClientRect();return[Math.max(0,Math.min(1000,(e.clientX-r.left)/r.width*1000)),Math.max(0,Math.min(1000,(e.clientY-r.top)/r.height*1000))].map(Math.round)}drawing.onpointerdown=e=>{start=point(e);drawing.setPointerCapture(e.pointerId)};drawing.onpointerup=e=>{if(!start)return;const end=point(e),b=[Math.min(start[0],end[0]),Math.min(start[1],end[1]),Math.max(start[0],end[0]),Math.max(start[1],end[1])];start=null;if(b[2]>b[0]&&b[3]>b[1])boxes.push(b);paint();save()};
 byId('resume').onchange=async e=>{try{const data=JSON.parse(await e.target.files[0].text());if(data.manifest_sha256!==packet.manifest_sha256||data.role!==packet.role)throw Error('The file belongs to another manifest or role');const known=new Set(packet.cases.map(c=>c.id));for(const r of data.draft_cases||[]){if(!known.has(r.case_id))throw Error('Unknown case in resume file');records.set(r.case_id,r)}byId('actor').value=data.actor?.actor_id||'';byId('languages').value=(data.actor?.languages||[]).join(',');show();byId('notice').textContent='Work resumed. Re-check attestations before final export.'}catch(err){byId('notice').textContent=err.message}};

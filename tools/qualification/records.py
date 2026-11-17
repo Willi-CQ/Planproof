@@ -104,6 +104,8 @@ def human(record, language, excluded_id=None):
         and record.get("attested_independent") is True
         and record.get("attested_source_checked") is True
         and record.get("attested_without_predictions") is True
+        and isinstance(record.get("languages"), list)
+        and all(isinstance(item, str) for item in record["languages"])
         and language in record.get("languages", [])
     )
 

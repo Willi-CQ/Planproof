@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from tools.qualification.cli import merge_reviews, require_remote
-from tools.qualification.evaluator import evaluate, numeric, score_answer, timing_checks
+from tools.qualification.cli import main, merge_reviews, require_remote
+from tools.qualification.evaluator import evaluate, numeric, score_answer, timing_checks, validate_attempts
 from tools.qualification.records import (
     ANNOTATION_SCHEMA, canonical_hash, file_hash, label_binding, load_spec,
 )
@@ -296,3 +296,48 @@ def test_ordinary_laptop_cli_cannot_run_qualification(monkeypatch):
     monkeypatch.setattr("tools.qualification.cli.Path.is_dir", lambda self: False)
     with pytest.raises(ValueError, match="remote"):
         require_remote()
+
+
+def test_final_cli_rejects_incomplete_predictions_before_reading_missing_keys(tmp_path, monkeypatch):
+    data = manifest([fixture_case(tmp_path)], "final")
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(data))
+    predictions = tmp_path / "attempts.jsonl"
+    predictions.write_text("")
+    result_path = tmp_path / "result.json"
+    monkeypatch.setattr("tools.qualification.cli.require_remote", lambda: None)
+    code = main(["score", "--manifest", str(path), "--annotations", str(tmp_path / "keys-deliberately-absent.json"),
+                 "--predictions", str(predictions), "--out", str(result_path)])
+    assert code == 2
+    result = json.loads(result_path.read_text())
+    assert not result["qualified"] and result["checks"]["attempt_integrity"]["status"] == "fail"
+    assert "No such file" not in str(result)
+
+
+def test_attempt_admission_requires_exact_final_binding(tmp_path):
+    case = fixture_case(tmp_path)
+    data = manifest([case])
+    row = prediction(case, data)
+    assert not validate_attempts(data, [row])
+    row["manifest_sha256"] = "changed"
+    assert validate_attempts(data, [row])
+    row.pop("manifest_sha256")
+    assert validate_attempts(data, [row])
+    assert not validate_attempts(data, [row], development=True)
+
+
+def test_duplicate_fast_samples_do_not_satisfy_latency_coverage(tmp_path):
+    case = fixture_case(tmp_path)
+    timing = {"prediction_set_sha256": "match", "hardware": {"processor": "CPU", "profile": "fixture-only"},
+              "samples": [{"case_id": case["id"], "kind": "warm", "seconds": .01, "success": True}] * 20}
+    result = timing_checks(timing, [case], load_spec(), "match")
+    assert result["warm_speed"]["status"] == "unknown"
+    timing["samples"][0] = {"case_id": "not-admitted", "kind": "warm", "seconds": .01, "success": True}
+    assert timing_checks(timing, [case], load_spec(), "match")["warm_speed"]["status"] == "fail"
+
+
+def test_timing_style_cannot_be_relabelled_to_an_easier_bucket(tmp_path):
+    case = fixture_case(tmp_path)
+    timing = {"prediction_set_sha256": "match", "hardware": {"processor": "CPU", "profile": "fixture-only"},
+              "samples": [{"case_id": case["id"], "kind": "cold", "style": "large_sheet", "seconds": 20, "success": True}]}
+    assert timing_checks(timing, [case], load_spec(), "match")["warm_speed"]["status"] == "fail"

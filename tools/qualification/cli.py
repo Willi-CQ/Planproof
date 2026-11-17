@@ -6,7 +6,7 @@ from pathlib import Path
 import json
 import sys
 
-from .evaluator import evaluate
+from .evaluator import evaluate, validate_attempts
 from .records import ANNOTATION_SCHEMA, canonical_hash, case_map, invalid, label_binding, label_value, load_spec, read_json, write_json
 from .review import build_review, report
 from .workflow import public_manifest, seal, validate_annotations, validate_manifest
@@ -122,9 +122,20 @@ def main(argv=None):
             result = seal(manifest, read_json(args.annotations), spec, args.out, source_root=args.source_root,
                           exclusions=read_json(args.exclusions))
         else:
+            predictions = read_predictions(args.predictions)
+            # Deliberately before reading annotations/evidence: an incomplete or
+            # swapped final run must not trigger opening evaluator-only keys.
+            admission_issues = validate_attempts(manifest, predictions, development=args.development)
+            if admission_issues and not args.development:
+                result = {"schema": "planproof-qualification-result-v1", "mode": "final",
+                          "qualified": False, "issues": admission_issues, "attempts": predictions,
+                          "checks": {"attempt_integrity": {"status": "fail", "reason": "; ".join(admission_issues)}}}
+                write_json(args.out, result)
+                print(json.dumps({"qualified": False, "status": "rejected_before_opening_keys"}))
+                return 2
             optional = {key: read_json(getattr(args, key)) if getattr(args, key) else None
                         for key in ("evidence", "timing", "spend", "comparative")}
-            result = evaluate(manifest, read_json(args.annotations), read_predictions(args.predictions), spec,
+            result = evaluate(manifest, read_json(args.annotations), predictions, spec,
                               sealed=read_json(args.seal) if args.seal else None,
                               baseline=read_predictions(args.baseline) if args.baseline else None,
                               development=args.development, **optional)

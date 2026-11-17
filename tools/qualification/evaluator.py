@@ -50,6 +50,29 @@ def percentile95(values):
     return sorted(values)[math.ceil(0.95 * len(values)) - 1] if values else None
 
 
+def validate_attempts(manifest, predictions, *, development=False):
+    """Check closing/admission bindings without opening evaluator answer keys."""
+    issues = []
+    try:
+        outputs = case_map(predictions)
+    except (ValueError, TypeError) as exc:
+        return [str(exc)]
+    cases = manifest["cases"]
+    manifest_hash = canonical_hash(public_manifest(manifest))
+    if set(outputs) != {case["id"] for case in cases}:
+        issues.append("Exactly one terminal attempt per admitted case is required")
+    for case in cases:
+        output = outputs.get(case["id"])
+        if output is None:
+            continue
+        if (output.get("source_sha256") != case["source_sha256"]
+                or (not development or output.get("manifest_sha256")) and output.get("manifest_sha256") != manifest_hash):
+            issues.append(case["id"] + ": Prediction/source/manifest binding mismatch")
+        if output.get("status") not in {"answered", "abstain", "clarification", "unsupported", "failed", "timeout"}:
+            issues.append(case["id"] + ": Nonterminal/unrecognized attempt status")
+    return issues
+
+
 def cluster_interval(cases, values, repetitions=2000):
     grouped = defaultdict(list)
     for case, value in zip(cases, values):
@@ -83,18 +106,29 @@ def timing_checks(timing, cases, spec, prediction_set_sha256):
             or timing.get("prediction_set_sha256") != prediction_set_sha256):
         return {key: gate(False, "Timing receipt lacks matching prediction binding and declared CPU profile") for key in checks}
     samples = timing.get("samples", [])
+    by_case = {case["id"]: case for case in cases}
+    if any(sample.get("case_id") not in by_case for sample in samples):
+        return {key: gate(False, "Timing samples reference unknown case identities") for key in checks}
+    if any(sample.get("kind") not in {"warm", "cold"} or (
+        sample.get("kind") == "cold" and sample.get("style") != by_case[sample["case_id"]].get("timing_style", by_case[sample["case_id"]]["style"])
+    ) for sample in samples):
+        return {key: gate(False, "Timing kind/style differs from the frozen input classification") for key in checks}
     valid = [s for s in samples if is_number(s.get("seconds")) and s["seconds"] >= 0 and s.get("success") is True]
     if len(valid) != len(samples):
         return {key: gate(False, "Failed/nonfinite timing samples cannot be dropped from workload timing") for key in checks}
     warm = [s["seconds"] for s in valid if s.get("kind") == "warm"]
-    if len(warm) >= spec["minimum_warm_samples"]:
+    warm_cases = {s["case_id"] for s in valid if s.get("kind") == "warm"}
+    if len(warm_cases) >= spec["minimum_warm_samples"]:
         measured = percentile95(warm)
         checks["warm_speed"] = gate(measured <= spec["warm_p95_seconds"], "Measured warm repeated-fact answers", samples=len(warm), p95_seconds=measured)
     for style in styles:
         values = [s["seconds"] for s in valid if s.get("kind") == "cold" and s.get("style") == style]
+        drawing_ids = {by_case[s["case_id"]]["drawing_id"] for s in valid
+                       if s.get("kind") == "cold" and s.get("style") == style
+                       and by_case[s["case_id"]].get("timing_style", by_case[s["case_id"]]["style"]) == style}
         if style not in spec["cold_p95_seconds"]:
             checks["cold_speed_" + style] = gate(None, "No frozen cold latency threshold for this style")
-        elif len(values) >= spec["minimum_cold_samples_per_present_style"]:
+        elif len(drawing_ids) >= spec["minimum_cold_samples_per_present_style"]:
             measured = percentile95(values)
             checks["cold_speed_" + style] = gate(measured <= spec["cold_p95_seconds"][style], "Measured complete source ingestion", samples=len(values), p95_seconds=measured)
     return checks
@@ -213,7 +247,7 @@ def evaluate(manifest, annotations, predictions, spec, *, sealed=None, evidence=
     checks.update(timing_checks(timing, manifest["cases"], spec, prediction_hash))
     spend_ok = (spend and spend.get("prediction_set_sha256") == prediction_hash and spend.get("observed") is True
                 and is_number(spend.get("new_paid_eur")) and 0 <= spend["new_paid_eur"] <= spec["maximum_new_paid_eur"]
-                and spend.get("hosted_calls") == 0 and is_number(spend.get("cpu_seconds"))
+                and type(spend.get("hosted_calls")) is int and spend["hosted_calls"] == 0 and is_number(spend.get("cpu_seconds"))
                 and is_number(spend.get("gpu_seconds")) and spend["cpu_seconds"] >= 0 and spend["gpu_seconds"] >= 0)
     checks["zero_new_paid_spend"] = gate(bool(spend_ok) if spend else None, "Observed fee/call/hardware-time receipt bound to these predictions required")
     paired = paired_comparison(manifest, keys, rows, baseline, comparative, spec, prediction_hash)
