@@ -16,7 +16,8 @@ import re
 import shutil
 import subprocess
 import sys
-from urllib.parse import unquote, urlparse
+import time
+from urllib.parse import quote, unquote, urlparse
 from urllib.request import HTTPRedirectHandler, build_opener
 
 
@@ -112,6 +113,78 @@ def resolved_packages(report):
     return packages
 
 
+def enrich_resolution(report, metadata_loader):
+    """Pure, injected-metadata canonicalization; the strict parser stays offline.
+
+    A trusted mirror without a digest can only become the exact publisher wheel
+    from the official PyPI release. Never synthesize a digest or trust filenames
+    from arbitrary hosts. At most eight release metadata requests are allowed.
+    """
+    report = json.loads(json.dumps(report, allow_nan=False))
+    changes = []
+    releases = {}
+    for row in report.get("install", []):
+        download = row["download_info"]
+        filename = wheel_origin(download["url"])
+        sha = download.get("archive_info", {}).get("hashes", {}).get("sha256")
+        if sha:
+            if not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{64}", sha):
+                raise ValueError("Existing resolver wheel SHA256 is malformed")
+            continue
+        name, version = canonical_name(row["metadata"]["name"]), row["metadata"]["version"]
+        if canonical_name(filename.split("-", 1)[0]) != name:
+            raise ValueError("Hashless mirror wheel distribution differs from package metadata")
+        key = (name, version)
+        if key not in releases:
+            if len(releases) >= 8:
+                raise ValueError("Hash enrichment metadata request budget exceeded")
+            releases[key] = metadata_loader(name, version)
+        release = releases[key]
+        if canonical_name(release.get("info", {}).get("name", "")) != name or release.get("info", {}).get("version") != version:
+            raise ValueError("Official PyPI release package/version differs from resolver metadata")
+        matches = [item for item in release.get("urls", []) if item.get("filename") == filename
+                   and item.get("packagetype") == "bdist_wheel" and item.get("yanked") is not True]
+        if len(matches) != 1:
+            raise ValueError("No exact unique official PyPI wheel filename matches the hashless mirror")
+        publisher = matches[0]
+        official_sha = publisher.get("digests", {}).get("sha256", "")
+        if not isinstance(official_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", official_sha):
+            raise ValueError("Official PyPI wheel has no valid SHA256")
+        if urlparse(publisher["url"]).hostname != "files.pythonhosted.org" or wheel_origin(publisher["url"]) != filename:
+            raise ValueError("Official PyPI wheel URL/filename has an unexpected origin")
+        changes.append({"package": name, "version": version, "filename": filename,
+                        "original_mirror_url": download["url"], "original_archive_info": download.get("archive_info", {}),
+                        "publisher_metadata_url": f"https://pypi.org/pypi/{quote(name, safe='')}/{quote(version, safe='')}/json",
+                        "publisher_url": publisher["url"], "publisher_sha256": official_sha,
+                        "metadata_sha256": hashlib.sha256(json.dumps(release, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()})
+        row["download_info"] = {**download, "url": publisher["url"], "archive_info": {"hashes": {"sha256": official_sha}}}
+    if changes:
+        report["planproof_hash_enrichment"] = {"observed_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                              "changes": changes, "metadata_requests": len(releases)}
+    return report
+
+
+class PyPIMetadataRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urlparse(newurl)
+        if parsed.scheme != "https" or parsed.hostname != "pypi.org" or parsed.username or parsed.password:
+            raise ValueError("Official PyPI metadata redirected outside its publisher origin")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def publisher_release(name, version):
+    remote_guard()
+    url = f"https://pypi.org/pypi/{quote(name, safe='')}/{quote(version, safe='')}/json"
+    opener = build_opener(PyPIMetadataRedirects())
+    with opener.open(url, timeout=30) as response:
+        if urlparse(response.geturl()).hostname != "pypi.org":
+            raise ValueError("Unexpected official PyPI metadata response origin")
+        body = response.read(4 * 1024**2 + 1)
+    if len(body) > 4 * 1024**2:
+        raise ValueError("Official PyPI release metadata exceeds the bounded request size")
+    return json.loads(body)
+
+
 def resolve(out):
     remote_guard()
     out = Path(out)
@@ -125,13 +198,19 @@ def resolve(out):
                                  "-r", str(requirements)], stdout=log, stderr=subprocess.STDOUT, timeout=1800, check=False)
     if result.returncode:
         raise RuntimeError("Remote CPU dependency resolution failed; inspect resolver.log")
-    packages = resolved_packages(json.loads(report.read_text(encoding="utf-8")))
+    original = out / "pip-resolution-original.json"
+    shutil.copyfile(report, original)
+    enriched = enrich_resolution(json.loads(report.read_text(encoding="utf-8")), publisher_release)
+    dump(report, enriched)
+    packages = resolved_packages(enriched)
     lock = out / "requirements.lock"
     lock.write_text("\n".join(f"{name}=={row['version']} --hash=sha256:{row['sha256']}" for name, row in sorted(packages.items())) + "\n", encoding="utf-8")
     receipt = {"schema": "planproof-training-environment-v1", "status": "resolved_not_runtime_verified",
                "python": platform.python_version(), "platform": platform.platform(), "packages": packages,
                "requirements_sha256": digest(lock), "report_sha256": digest(report), "paid_spend_eur": 0,
                "gpu_seconds": 0, "models_loaded": False, "pytorch_channel": CU_INDEX}
+    receipt["original_report_sha256"] = digest(original)
+    receipt["hash_enrichment"] = enriched.get("planproof_hash_enrichment", {"changes": [], "metadata_requests": 0})
     dump(out / "environment-lock.json", receipt)
     return receipt
 

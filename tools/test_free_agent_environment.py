@@ -209,3 +209,64 @@ def test_official_nvidia_cuda_dependency_origin_requires_matching_package_metada
 def test_official_nvidia_host_does_not_allow_unrelated_wheel_names(filename):
     with pytest.raises(ValueError, match="CUDA12 dependency"):
         env.wheel_origin("https://pypi.nvidia.com/" + filename)
+
+
+def hashless_mirror_fixture():
+    report = package_report()
+    filename = "jinja2-3.1.6-py3-none-any.whl"
+    mirror = {"metadata": {"name": "Jinja2", "version": "3.1.6"},
+              "download_info": {"url": "https://download.pytorch.org/whl/" + filename, "archive_info": {}}}
+    report["install"].append(mirror)
+    release = {"info": {"name": "Jinja2", "version": "3.1.6"}, "urls": [
+        {"filename": filename, "packagetype": "bdist_wheel", "yanked": False,
+         "url": "https://files.pythonhosted.org/packages/publisher/" + filename, "digests": {"sha256": "b" * 64}}]}
+    return report, release
+
+
+def test_hashless_trusted_mirror_is_replaced_by_exact_official_pypi_wheel():
+    report, release = hashless_mirror_fixture()
+    calls = []
+    def metadata(name, version):
+        calls.append((name, version))
+        return release
+    with pytest.raises(ValueError, match="no SHA256"):
+        env.resolved_packages(report)
+    enriched = env.enrich_resolution(report, metadata)
+    packages = env.resolved_packages(enriched)
+    assert calls == [("jinja2", "3.1.6")]
+    assert packages["jinja2"]["sha256"] == "b" * 64
+    assert packages["jinja2"]["url"].startswith("https://files.pythonhosted.org/")
+    change = enriched["planproof_hash_enrichment"]["changes"][0]
+    assert change["original_mirror_url"].startswith("https://download.pytorch.org/")
+    assert change["publisher_metadata_url"] == "https://pypi.org/pypi/jinja2/3.1.6/json"
+    assert report["install"][-1]["download_info"]["archive_info"] == {}
+
+
+@pytest.mark.parametrize("kind", ["filename", "digest", "version", "name", "publisher_url", "duplicate", "yanked"])
+def test_hash_enrichment_rejects_mismatched_or_unverifiable_publisher_files(kind):
+    report, release = hashless_mirror_fixture()
+    if kind == "filename":
+        release["urls"][0]["filename"] = "different-3.1.6-py3-none-any.whl"
+    elif kind == "digest":
+        release["urls"][0]["digests"] = {}
+    elif kind in ("version", "name"):
+        release["info"][kind] = "mismatch"
+    elif kind == "publisher_url":
+        release["urls"][0]["url"] = "https://untrusted.invalid/jinja2-3.1.6-py3-none-any.whl"
+    elif kind == "duplicate":
+        release["urls"].append(deepcopy(release["urls"][0]))
+    else:
+        release["urls"][0]["yanked"] = True
+    with pytest.raises(ValueError):
+        env.enrich_resolution(report, lambda name, version: release)
+
+
+def test_enrichment_never_queries_metadata_for_untrusted_mirrors_or_complete_rows():
+    def forbidden(*args):
+        raise AssertionError("No metadata request authorized")
+    complete = package_report()
+    assert env.enrich_resolution(complete, forbidden) == complete
+    report, _ = hashless_mirror_fixture()
+    report["install"][-1]["download_info"]["url"] = "https://untrusted.invalid/jinja2-3.1.6-py3-none-any.whl"
+    with pytest.raises(ValueError, match="unapproved"):
+        env.enrich_resolution(report, forbidden)
