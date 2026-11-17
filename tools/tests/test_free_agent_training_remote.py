@@ -45,6 +45,24 @@ def test_quota_recency_and_combined_development_reserve():
             remote.quota_attestation(now.isoformat(), used, now=now)
 
 
+def test_measured_setup_allowance_reduces_later_stage_time_without_expanding_total_budget():
+    assert remote.SETUP_SECONDS == 300
+    assert remote.CHILD_SECONDS == 1620 and remote.SOFT_SECONDS == 3420 and remote.HARD_SECONDS == 3600
+    # Actual analogous setup was194.95s. It fits the new setup cap and still
+    # leaves the first full stage; a worst-case full first stage shares the rest.
+    assert 194.95 < remote.SETUP_SECONDS
+    assert remote.stage_timeout(194.95) == 1620
+    assert remote.stage_timeout(300 + 1620) == 1470
+    assert 300 + 1620 + remote.stage_timeout(300 + 1620) + remote.FINALIZE_SECONDS == remote.SOFT_SECONDS
+    assert remote.stage_timeout(remote.SOFT_SECONDS) == 0
+    assert remote.stage_timeout(remote.SOFT_SECONDS - remote.FINALIZE_SECONDS - 100) < remote.STAGE_MIN_SECONDS
+    ledger = remote.initial_ledger({'free_quota_verified': True})
+    assert ledger['training_device_seconds_max'] == 7200 and ledger['reserved_final_device_seconds'] == 7200
+    for bad in (-1, float('inf'), True):
+        with pytest.raises(ValueError):
+            remote.stage_timeout(bad)
+
+
 @pytest.mark.parametrize('mutation', ['failed', 'partial', 'gpu', 'source', 'model', 'environment'])
 def test_every_task_requires_complete_bound_cpu_admission_before_gpu_stage(tmp_path, mutation):
     data, wheels, models, proofs = fixture_inputs(tmp_path)
@@ -136,6 +154,8 @@ def test_router_failure_preserves_receipts_and_runs_vision_once_in_same_allocati
     assert result['status'] == 'completed_with_failed_or_skipped_stages'
     assert result['tasks']['router']['status'] == 'failed' and result['tasks']['vision']['status'] == 'completed'
     assert result['retries_performed'] == 0 and result['paid_spend_eur'] == 0
+    assert result['setup_seconds_max'] == 300 and result['stages_share_whole_job_time_budget']
+    assert result['combined_training_device_seconds_max'] == 7200 and result['whole_job_hard_seconds'] == 3600
     ledger = json.loads((out / 'quota-ledger.json').read_text())
     assert sum(row['reserved_device_seconds'] for row in ledger['attempts']) == 7200
     assert json.loads((out / 'receipt.json').read_text())['ledger_sha256'] == remote.digest(out / 'quota-ledger.json')

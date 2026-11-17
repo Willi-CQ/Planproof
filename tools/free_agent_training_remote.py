@@ -22,12 +22,13 @@ from tools.free_agent_gpu import gpu_snapshot, mounted
 from tools.free_agent_remote import ROOT, command, digest, dump, python311, remote_guard as guard
 
 TASKS = ('router', 'vision')
-SETUP_SECONDS = 180
+SETUP_SECONDS = 300
 CHILD_SECONDS = 1620
 SOFT_SECONDS = 3420
 HARD_SECONDS = 3600
 QUOTA_AGE_SECONDS = 3600
 STAGE_MIN_SECONDS = 180
+FINALIZE_SECONDS = 30
 
 
 def quota_attestation(observed_at, other_seconds, *, now=None):
@@ -119,6 +120,14 @@ def training_arguments(python, task, data, model, wheels, admission, ledger, out
             '--quota-ledger', ledger, '--out', out]
 
 
+def stage_timeout(elapsed_seconds):
+    """Shared whole-job time wins over an individual child's maximum allowance."""
+    if type(elapsed_seconds) not in (int, float) or not math.isfinite(elapsed_seconds) or elapsed_seconds < 0:
+        raise ValueError('Invalid elapsed serial-job accounting')
+    remaining = max(0, math.floor(SOFT_SECONDS - elapsed_seconds - FINALIZE_SECONDS))
+    return min(CHILD_SECONDS, remaining)
+
+
 def retained_reservation(ledger_path, task, elapsed, status, proof_hash):
     """Retain a launched stage even if failure happened before driver reservation."""
     if task not in TASKS or type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed < 0:
@@ -179,11 +188,14 @@ def train_both(out, *, other_development_device_seconds, quota_observed_at):
                'paid_spend_eur': 0, 'qualified': False, 'models_downloaded_on_gpu': False,
                'retries_performed': 0, 'whole_job_soft_seconds': SOFT_SECONDS, 'whole_job_hard_seconds': HARD_SECONDS,
                'setup_seconds_max': SETUP_SECONDS, 'child_seconds_max': CHILD_SECONDS,
+               'stages_share_whole_job_time_budget': True, 'finalize_seconds_reserved': FINALIZE_SECONDS,
+               'reserved_device_seconds_per_launched_stage': 3600, 'combined_training_device_seconds_max': 7200,
+               'setup_counts_inside_whole_job_time_budget': True,
                'quota': attestation, 'quota_ledger': ledger_path.name}
     previous_handler = signal.getsignal(signal.SIGALRM)
     setup = True
     def expired(*unused):
-        raise TimeoutError('Training setup exceeded 180 seconds' if setup else 'Serial training reached its whole-job soft deadline')
+        raise TimeoutError(f'Training setup exceeded {SETUP_SECONDS} seconds' if setup else 'Serial training reached its whole-job soft deadline')
     signal.signal(signal.SIGALRM, expired)
     signal.alarm(SETUP_SECONDS)
     try:
@@ -215,11 +227,14 @@ def train_both(out, *, other_development_device_seconds, quota_observed_at):
         signal.alarm(max(1, math.floor(SOFT_SECONDS - (time.monotonic() - started))))
         dump(out / 'receipt.json', receipt)
         for task in TASKS:
-            remaining = math.floor(SOFT_SECONDS - (time.monotonic() - started) - 30)
-            if remaining < STAGE_MIN_SECONDS:
+            allowance = stage_timeout(time.monotonic() - started)
+            if allowance < STAGE_MIN_SECONDS:
                 receipt['tasks'][task] = {'status': 'not_started_budget_exhausted', 'attempt_reserved': False}
                 continue
-            row = {'status': 'running', 'command_timeout_seconds': min(CHILD_SECONDS, remaining), 'attempts_launched': 1}
+            row = {'status': 'running', 'command_timeout_seconds': allowance, 'attempts_launched': 1,
+                   'full_child_allowance_available': allowance == CHILD_SECONDS,
+                   'reserved_device_seconds': 3600,
+                   'whole_job_elapsed_before_stage': time.monotonic() - started}
             receipt['tasks'][task] = row
             dump(out / 'receipt.json', receipt)
             stage_started = time.monotonic()
