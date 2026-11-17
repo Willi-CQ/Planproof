@@ -125,6 +125,33 @@ def cpu_prepare(out, receipt):
     receipt["training_gate"] = "Owned data + resolved environment only; GPU finite-gradient/memory/masking still pending"
 
 
+def cpu_wheels(out, receipt):
+    """Retain the already generated/hash-bound data while fixing package gates."""
+    from tools.free_agent_gpu import mounted
+    data = mounted("free-agent-results/owned-data")
+    receipt["retained_owned_manifest_sha256"] = digest(data / "manifest.json")
+    shutil.copytree(data, out / "owned-data")
+    python = python311(out)
+    (ROOT / ".artifacts").mkdir(exist_ok=True)
+    receipt["render_font"] = prepare_font(out)
+    receipt["steps"]["ensurepip"] = command([python, "-m", "ensurepip"], out / "ensurepip.log")
+    receipt["steps"]["dependencies"] = command(
+        [python, "-m", "pip", "install", "-r", "backend/requirements-scene.txt", "-e", "feedback[test]"],
+        out / "dependencies.log")
+    tests = [str(p.relative_to(ROOT)) for p in sorted((ROOT / "tools").rglob("test_free_agent*.py"))]
+    receipt["steps"]["new_tool_checks"] = command(
+        [python, "-m", "pytest", *tests, "-q", "--tb=short", "--basetemp=/tmp/planproof-free-pytest"],
+        out / "tool-tests.log", timeout=600)
+    receipt["steps"]["dependency_lock"] = command(
+        [python, "tools/free_agent_environment.py", "resolve", "--out", out / "training-environment"],
+        out / "training-resolution.log", timeout=900)
+    receipt["steps"]["training_wheels"] = command(
+        [python, "tools/free_agent_environment.py", "cache-wheels", "--environment-lock",
+         out / "training-environment/environment-lock.json", "--out", out / "training-wheels"],
+        out / "training-wheels.log", timeout=900)
+    receipt["training_ready"] = False
+
+
 def stream_download(url, path, expected_bytes, expected_sha):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -199,7 +226,7 @@ def build_runtime(source, out):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("cpu-prepare", "inference-prepare"), required=True)
+    parser.add_argument("--mode", choices=("cpu-prepare", "cpu-wheels", "inference-prepare"), required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     remote_guard()
@@ -208,7 +235,7 @@ def main(argv=None):
                "paid_spend_eur": 0, "gpu_requested": False, "inference_performed": False,
                "training_performed": False, "steps": {}, "qualified": False}
     try:
-        {"cpu-prepare": cpu_prepare, "inference-prepare": inference_prepare}[args.mode](args.out, receipt)
+        {"cpu-prepare": cpu_prepare, "cpu-wheels": cpu_wheels, "inference-prepare": inference_prepare}[args.mode](args.out, receipt)
         receipt["status"] = "complete"
     except Exception as exc:
         receipt["status"] = "failed"
