@@ -68,6 +68,7 @@ def python311(out):
 
 def cpu_prepare(out, receipt):
     python = python311(out)
+    (ROOT / ".artifacts").mkdir(exist_ok=True)
     receipt["steps"]["app_dependencies"] = command(
         [python, "-m", "ensurepip"], out / "ensurepip.log")
     receipt["steps"]["dependencies"] = command(
@@ -75,13 +76,18 @@ def cpu_prepare(out, receipt):
          "-e", "feedback[test]", "jsonschema==4.23.0", "ruff==0.11.13"], out / "dependencies.log")
     tests = ["backend", "feedback/tests", *[str(p.relative_to(ROOT)) for p in sorted((ROOT / "tools").rglob("test_free_agent*.py"))]]
     receipt["steps"]["tests"] = command(
-        [python, "-m", "pytest", *tests, "-q", "--disable-warnings", "--tb=short"], out / "tests.log", timeout=900)
+        [python, "-m", "pytest", *tests, "-q", "--disable-warnings", "--tb=short", "--basetemp=/tmp/planproof-free-pytest"],
+        out / "tests.log", timeout=900)
     receipt["steps"]["owned_data"] = command(
         [python, "tools/free_agent_data.py", "--output", out / "owned-data", "--variants", "24",
          "--router-train", "3000", "--vision-train", "800"], out / "data.log", timeout=600)
     receipt["steps"]["dependency_lock"] = command(
         [python, "tools/free_agent_environment.py", "resolve", "--out", out / "training-environment"],
         out / "training-resolution.log", timeout=900)
+    receipt["steps"]["training_wheels"] = command(
+        [python, "tools/free_agent_environment.py", "cache-wheels", "--environment-lock",
+         out / "training-environment/environment-lock.json", "--out", out / "training-wheels"],
+        out / "training-wheels.log", timeout=900)
     receipt["training_ready"] = False
     receipt["training_gate"] = "Owned data + resolved environment only; GPU finite-gradient/memory/masking still pending"
 
