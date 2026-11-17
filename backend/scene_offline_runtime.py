@@ -53,7 +53,7 @@ def prepare_models(source,destination):
     return specs
 
 
-def configure_local(state,specs):
+def configure_local(state,specs,compiler_capsule=None):
     state=Path(state).resolve()
     state.mkdir(parents=True,exist_ok=True)
     # The launcher owns this process. Do not inherit inference credentials from
@@ -71,6 +71,11 @@ def configure_local(state,specs):
                       HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1',WANDB_DISABLED='true')
     os.environ.pop('PLANPROOF_SCENE_PRICING_FILE',None)
     os.environ.pop('PLANPROOF_SCENE_COMPILER_CAPSULE',None)
+    if compiler_capsule is not None:
+        from scene_local_compiler import inspect_capsule
+        compiler_capsule=Path(compiler_capsule).resolve()
+        inspect_capsule(compiler_capsule)
+        os.environ['PLANPROOF_SCENE_COMPILER_CAPSULE']=str(compiler_capsule)
 
 
 def local_app(frontend=None):

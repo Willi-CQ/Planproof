@@ -22,6 +22,8 @@ class Selection(Strict):
     adjacent_to: str | None = None
     opens_to: str | None = None
     normalized_bbox: list[float] | None = Field(default=None,min_length=4,max_length=4)
+    exclude_ids: list[str] = Field(default_factory=list, max_length=1000)
+    exclude_within: list[str] = Field(default_factory=list, max_length=100)
 
 
 class Query(Strict):
@@ -30,6 +32,7 @@ class Query(Strict):
     quantity: Literal["m2", "m", "count"] = "count"
     group_by: Literal["category", "label", "parent"] = "category"
     other: Selection | None = None
+    text_field: Literal['label','number'] = 'label'
 
 
 class QueryPlan(Strict):
@@ -59,7 +62,7 @@ def selected(scene, selection):
     by_id = {o.id: o for o in scene.objects}
     if selection.within and selection.within not in by_id:
         raise MissingEvidence("The requested scope is not recorded on this drawing")
-    if not set(selection.ids) <= by_id.keys():
+    if not set([*selection.ids,*selection.exclude_ids,*selection.exclude_within]) <= by_id.keys():
         raise MissingEvidence("Unknown object IDs")
     if any(by_id[oid].category != selection.category for oid in selection.ids):
         raise MissingEvidence('Selected object IDs do not match the requested category')
@@ -70,10 +73,10 @@ def selected(scene, selection):
         if target and (target not in by_id or not any(c.category=='relation:'+relation and c.status=='searched' for c in scene.coverage)):
             raise MissingEvidence('Requested relationship has not been established')
 
-    def within(obj):
+    def within(obj,scope):
         parent = obj.parent
         while parent:
-            if parent == selection.within:
+            if parent == scope:
                 return True
             parent = by_id[parent].parent
         return False
@@ -82,7 +85,9 @@ def selected(scene, selection):
               and (not selection.ids or o.id in selection.ids)
               and (selection.label is None or o.label.casefold() == selection.label.casefold())
               and (selection.number is None or o.number.casefold() == selection.number.casefold())
-              and (selection.within is None or within(o))
+              and (selection.within is None or within(o,selection.within))
+              and o.id not in selection.exclude_ids
+              and not any(within(o,scope) for scope in selection.exclude_within)
               and (selection.outdoor is None or o.attributes.get("outdoor") is selection.outdoor)]
     result=[o for o in result if all(getattr(selection,r) is None or getattr(selection,r) in o.relations.get(r,[]) for r in ('adjacent_to','opens_to'))]
     if any(o.attributes.get('evidence_invalidated') for o in result):
@@ -93,7 +98,7 @@ def selected(scene, selection):
             raise ValueError('Invalid selected source region')
         bounds=[v*(scene.width if i%2==0 else scene.height)/1000 for i,v in enumerate(box)]
         result=[o for o in result if bounds[0]<=o.bbox[0] and bounds[1]<=o.bbox[1] and bounds[2]>=o.bbox[2] and bounds[3]>=o.bbox[3]]
-    if any(o.attributes.get("membership_unresolved") for o in result) and selection.within:
+    if any(o.attributes.get("membership_unresolved") for o in result) and (selection.within or selection.exclude_within):
         raise MissingEvidence("Object membership is ambiguous")
     return result
 
@@ -173,7 +178,7 @@ def execute(scene, plan, user_assumptions=None, user_assumption_units=None):
         objects = selected(scene, query.selection)
         if (query.selection.number or (query.selection.label and explicit)) and len(objects) != 1:
             raise MissingEvidence("The printed room number is absent or ambiguous")
-        if query.selection.within and any(o.category == query.selection.category and o.parent is None for o in scene.objects):
+        if (query.selection.within or query.selection.exclude_within) and any(o.category == query.selection.category and o.parent is None for o in scene.objects):
             raise MissingEvidence("Unassigned objects may belong to the requested scope")
         evidence = {o.id for o in objects}
         for obj in objects:
@@ -189,7 +194,9 @@ def execute(scene, plan, user_assumptions=None, user_assumption_units=None):
         elif query.operation == "count":
             value, unit = len(objects), "count"
         elif query.operation == "select":
-            value, unit = "; ".join(o.label or o.number or o.id for o in objects), "text"
+            if query.text_field=='number' and any(not o.number for o in objects):
+                raise MissingEvidence('A selected printed number is missing')
+            value, unit = "; ".join(o.number if query.text_field=='number' else o.label or o.number or o.id for o in objects), "text"
         elif query.operation == "group":
             groups = {}
             for obj in objects:
@@ -199,7 +206,7 @@ def execute(scene, plan, user_assumptions=None, user_assumption_units=None):
         else:
             if query.other is None or not any(c.category == query.other.category and c.status == "searched" and c.scope in ("page", query.other.within) for c in scene.coverage):
                 raise MissingEvidence("The second comparison set is not covered")
-            if query.other.within and any(o.category == query.other.category and o.parent is None for o in scene.objects):
+            if (query.other.within or query.other.exclude_within) and any(o.category == query.other.category and o.parent is None for o in scene.objects):
                 raise MissingEvidence("The second comparison scope has unassigned objects")
             complete_filters(query.other)
             other = selected(scene, query.other)

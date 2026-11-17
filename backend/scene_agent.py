@@ -37,9 +37,13 @@ def stored_scene(page):
 
 
 def plan_key(scene,request):
+    capsule=os.getenv('PLANPROOF_SCENE_COMPILER_CAPSULE','')
+    capsule_identity=digest(Path(capsule)/'capsule.json') if capsule else None
     return fingerprint([scene.key,scene.revision,request.question,request.unit,
                         digest(Path(__file__).with_name('scene_query.py')),digest(Path(__file__).with_name('scene_planner.py')),
-                        os.getenv('GEMINI_MODEL','configured-default'),os.getenv('PLANPROOF_SCENE_COMPILER_CAPSULE',''),
+                        os.getenv('GEMINI_MODEL','configured-default'),capsule_identity,
+                        digest(Path(__file__).with_name('scene_local_compiler.py')),
+                        digest(Path(__file__).with_name('scene_intent.py')),
                         digest(Path(__file__).with_name('scene_offline_planner.py')) if offline_enabled() else None])
 
 
@@ -122,7 +126,8 @@ def answer_scene(page, request, *, observer=None, store=None, detector=None, com
                 pass  # Telemetry must not change an established answer.
 
     result = {'status':'unavailable','answer':None,'canonical_citations':[], 'agent_profile':'scene-v1', 'request_id': request_id,
-              'stage':'drawing_scene_query', 'mode':request.mode, 'nemotron_calls':0, 'algorithm_used':False}
+              'stage':'drawing_scene_query', 'mode':request.mode, 'nemotron_calls':0, 'algorithm_used':False,
+              'compiler_origin':'unresolved','local_compiler_calls':0}
     if offline_enabled():
         result['offline']=True
     scene, plan, computation = None, None, None
@@ -141,27 +146,42 @@ def answer_scene(page, request, *, observer=None, store=None, detector=None, com
         result['scene'] = {'key':key,'revision':scene.revision,'cached':cached,'ingestion_seconds':scene.seconds,'warnings':scene.warnings}
         emit('Drawing inventory ready',cached=cached,seconds=scene.seconds)
         plan = known_form(request.question,request.unit)
+        if plan is not None:
+            result['compiler_origin']='known_rule'
         if plan is None and offline_enabled():
             from scene_offline_planner import local_plan
             plan=local_plan(request.question,scene,request.unit)
+            if plan is not None:
+                result['compiler_origin']='offline_rule'
         if plan is None:
             plan=store.load_plan(plan_key(scene,request))
+            if plan is not None:
+                result['compiler_origin']='cached:'+('local_model' if plan.interpretation.startswith('model:') else 'query')
         local_capsule=os.getenv('PLANPROOF_SCENE_COMPILER_CAPSULE')
         if plan is None and local_capsule:
             try:
                 from scene_local_compiler import local_plan
+                result['local_compiler_calls']+=1
                 plan=local_plan(local_capsule,request.question,scene,request.unit)
+                if plan is not None:
+                    result['compiler_origin']='local_model'
+                    result['compiler_capsule_sha256']=digest(Path(local_capsule)/'capsule.json')
             except (ImportError,OSError,ValueError,RuntimeError):
                 emit('Local question compiler unavailable; using configured fallback')
         if plan is None:
             if offline_enabled():
-                raise MissingEvidence('Local mode could not resolve this question. Try a fixture count, a named/numbered room area, or provide a specific room or apartment label.')
+                raise MissingEvidence('The offline interpreter could not resolve every requested target, scope, exclusion and unit. No whole-page substitute was used.')
             if compiler is None:
                 compiler = HostedCompiler(request,root)
             emit('Compiling the question into a bounded scene query')
             plan = hosted_plan(request.question,scene,compiler,request.unit)
+            result['compiler_origin']='hosted_model' if plan is not None else 'unresolved'
         if plan is None:
             raise MissingEvidence('This question cannot be expressed using the recorded drawing facts')
+        if offline_enabled():
+            from scene_intent import guard_plan
+            plan=guard_plan(request.question,scene,plan,request.unit)
+        emit('Interpreted the question into a typed query',compiler_origin=result['compiler_origin'])
         assumptions,assumption_units=explicit_assumptions(request.question)
         try:
             computation = execute(scene,plan,assumptions,assumption_units)

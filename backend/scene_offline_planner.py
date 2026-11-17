@@ -41,6 +41,10 @@ def apartment(scene,identifier):
 
 
 def local_plan(question,scene,unit=None):
+    from scene_intent import count_plan,source_value_plan
+    interpreted=count_plan(question,scene,unit) or source_value_plan(question,scene,unit)
+    if interpreted is not None:
+        return interpreted
     direct=known_form(question,unit)
     if direct is not None:
         return direct
