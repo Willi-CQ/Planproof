@@ -128,6 +128,7 @@ def readonly_packet(browser, path, out, ordinal, canonical_hash, public_manifest
         if manifest_path.is_file():
             manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
             assert payload["manifest_sha256"] == canonical_hash(public_manifest(manifest))
+            assert payload["manifest_sha256"] == canonical_hash(public_manifest({**manifest, "cases": payload["cases"]}))
             binding = "matches_source_only_draft_manifest"
         stem = f"actual-{ordinal:02d}-{re.sub(r'[^a-zA-Z0-9_-]', '-', path.stem)}"
         screenshots(page, out, stem)
@@ -170,6 +171,7 @@ def synthetic_export_checks(browser, path, role, out, manifest, canonical_hash, 
         page.goto(path.as_uri(), wait_until="load", timeout=30000)
         packet = assert_packet(page, role)
         assert packet["manifest_sha256"] == canonical_hash(public_manifest(manifest))
+        assert packet["cases"][0]["question"] == manifest["cases"][0]["question"]
         assert "__ROLE__" in page.locator("#question").inner_text()
         assert page.evaluate("window.__qualificationXss !== true")
         assert page.locator("#question img").count() == 0
