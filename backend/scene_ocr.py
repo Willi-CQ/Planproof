@@ -25,7 +25,7 @@ def _capsule(directory):
     if manifest.stat().st_size > 64000:
         raise ValueError('OCR capsule metadata exceeds budget')
     body = json.loads(manifest.read_text(encoding='utf-8'))
-    if body.get('task') != 'drawing-ocr-v1' or body.get('engine') != 'tesseract':
+    if not isinstance(body, dict) or body.get('task') != 'drawing-ocr-v1' or body.get('engine') != 'tesseract':
         raise ValueError('Unsupported OCR capsule')
     languages = body.get('languages')
     if not isinstance(languages, list) or not 1 <= len(languages) <= 4 or any(not isinstance(lang, str) or not re.fullmatch(r'[a-z]{3}', lang) for lang in languages):
@@ -58,8 +58,12 @@ def recipe(directory=None):
     except (OSError, ValueError, TypeError, KeyError):
         # The same invalid path cannot collide with a correctly configured cache.
         path = Path(directory) / 'capsule.json'
+        try:
+            manifest_hash = _digest(path) if path.is_file() else None
+        except OSError:
+            manifest_hash = None
         return {'enabled': True, 'status': 'unavailable',
-                'manifest_sha256': _digest(path) if path.is_file() else None}
+                'manifest_sha256': manifest_hash}
 
 
 def read(page, directory=None, runner=None):

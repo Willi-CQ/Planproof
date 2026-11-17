@@ -237,6 +237,14 @@ def test_ocr_changed_resource_invalidates_recipe_and_never_executes(tmp_path):
     assert ocr_recipe(capsule) != original
 
 
+def test_non_object_ocr_capsule_is_unavailable_instead_of_crashing(tmp_path):
+    (tmp_path / 'capsule.json').write_text('[]')
+    def forbidden(*args, **kwargs):
+        pytest.fail('Invalid OCR capsule invoked executable')
+    assert read_ocr(image_page(), tmp_path, forbidden)['status'] == 'unavailable'
+    assert ocr_recipe(tmp_path)['status'] == 'unavailable'
+
+
 @pytest.mark.parametrize('output', [tsv(confidence='15'), tsv(x='-3'), tsv(width='400')])
 def test_ocr_low_confidence_or_out_of_source_output_never_claims_complete(tmp_path, output):
     capsule = ocr_capsule(tmp_path)
