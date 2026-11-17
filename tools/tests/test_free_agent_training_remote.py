@@ -22,6 +22,21 @@ def fixture_prior_ledger(tmp_path, monkeypatch):
     return prior
 
 
+def fixture_retry_ledgers(tmp_path, monkeypatch):
+    original = fixture_prior_ledger(tmp_path, monkeypatch)
+    repair = remote.initial_ledger({'free_quota_verified': True, 'other_development_device_seconds': 7300,
+                                   'quota_observed_at': '2026-11-17T21:21:50+00:00'},
+                                  profile='repair40', prior_training_ledger=original)
+    repair['attempts'] = [{'id': f'{task}-repair', 'task': task, 'status': 'failed',
+                           'execution_profile': 'repair40', 'reserved_device_seconds': 2400,
+                           'allocated_gpus': 2, 'elapsed_wall_seconds': 60, 'receipt': {'global_step': None}}
+                          for task in remote.TASKS]
+    path = tmp_path / 'repair-original.json'
+    path.write_text(json.dumps(repair, indent=2) + '\n', encoding='utf-8')
+    monkeypatch.setattr(remote, 'RETRY30_PRIOR_LEDGER_SHA256', remote.digest(path))
+    return path, original
+
+
 def fixture_inputs(tmp_path):
     data, wheels = tmp_path / 'data', tmp_path / 'wheels'
     data.mkdir()
@@ -184,22 +199,125 @@ def test_repair40_outer_failure_remains_compatible_with_real_driver_second_admis
         driver.reserve_attempt(ledger_path, 'router', 'c' * 64, 2)
 
 
-def test_repair40_requires_profile_bound_cpu_admission_before_any_model_stage(tmp_path, monkeypatch):
+@pytest.mark.parametrize('profile', ['repair40', 'retry30'])
+def test_repair40_requires_profile_bound_cpu_admission_before_any_model_stage(tmp_path, monkeypatch, profile):
     from tools.free_agent_train import config, identity
-    monkeypatch.setenv(remote.PROFILE_ENV, 'repair40')
+    monkeypatch.setenv(remote.PROFILE_ENV, profile)
     data, wheels, models, proofs = fixture_inputs(tmp_path)
     with pytest.raises(ValueError, match='fresh CPU admission'):
-        remote.verify_cpu_proofs(data, wheels, models, proofs, profile='repair40')
+        remote.verify_cpu_proofs(data, wheels, models, proofs, profile=profile)
     for task in remote.TASKS:
         proof = json.loads(proofs[task].read_text())
-        proof['execution_profile'] = 'repair40'
+        proof['execution_profile'] = profile
         proof['binding']['configuration_sha256'] = identity(config(task))
         remote.dump(proofs[task], proof)
-    assert remote.verify_cpu_proofs(data, wheels, models, proofs, profile='repair40')['cpu_admissions']['router']['examples_scanned'] == 2
+    assert remote.verify_cpu_proofs(data, wheels, models, proofs, profile=profile)['cpu_admissions']['router']['examples_scanned'] == 2
     proof['binding']['configuration_sha256'] = '0' * 64
     remote.dump(proofs[task], proof)
     with pytest.raises(ValueError, match='fresh CPU admission'):
-        remote.verify_cpu_proofs(data, wheels, models, proofs, profile='repair40')
+        remote.verify_cpu_proofs(data, wheels, models, proofs, profile=profile)
+
+
+def test_retry30_explicit_cli_environment_and_closed_actual_budget_isolate_old_profiles(monkeypatch):
+    monkeypatch.setenv(remote.PROFILE_ENV, 'retry30')
+    limits = remote.validate_profile('retry30')
+    assert limits == {'setup': 300, 'child': 720, 'soft': 1770, 'hard': 1800,
+                      'reservation': 1800, 'training': 3600, 'historical': 12000}
+    assert remote.stage_timeout(300, profile='retry30') == 720
+    assert remote.stage_timeout(300 + 720, profile='retry30') == 720
+    assert 300 + 720 + 720 + remote.FINALIZE_SECONDS == 1770
+    base = ['--out', '/kaggle/working/retry', '--quota-observed-at', '2026-11-18T00:00:00Z']
+    retry = ['--execution-profile', 'retry30', '--closed-actual-device-seconds', '10656',
+             '--prior-training-ledger', '/fixture/repair.json', '--original-training-ledger', '/fixture/original.json']
+    assert remote.cli(base + retry).closed_actual_device_seconds == 10656
+    for args in (base + retry + ['--other-development-device-seconds', '0'],
+                 base + retry[:-2], base + retry[:2], base + retry[2:],
+                 base + ['--closed-actual-device-seconds', '10656']):
+        with pytest.raises(SystemExit):
+            remote.cli(args)
+    for old in ('default', 'repair40'):
+        with pytest.raises(ValueError, match='must match'):
+            remote.validate_profile(old)
+    now = datetime(2026, 11, 18, tzinfo=timezone.utc)
+    quota = remote.quota_attestation(now.isoformat(), 10656, now=now, profile='retry30')
+    assert quota['other_development_device_seconds'] + limits['training'] == 14256
+    for invalid in (10655, 18001, True):
+        with pytest.raises(ValueError):
+            remote.quota_attestation(now.isoformat(), invalid, now=now, profile='retry30')
+    for timestamp in ((now - timedelta(hours=2)).isoformat(), (now + timedelta(seconds=1)).isoformat()):
+        with pytest.raises(ValueError):
+            remote.quota_attestation(timestamp, 10656, now=now, profile='retry30')
+
+
+def test_retry30_raw_lineage_all_four_rows_and_explicit_actual_basis(tmp_path, monkeypatch):
+    assert remote.RETRY30_PRIOR_LEDGER_SHA256 == '0d13a77346af3d856c1f5362de7ffcbebf6b35e6666a2558aa4035f475edc34e'
+    repair, original = fixture_retry_ledgers(tmp_path, monkeypatch)
+    ledger = remote.initial_ledger({'other_development_device_seconds': 10656}, profile='retry30',
+                                  prior_training_ledger=repair, original_training_ledger=original)
+    history = ledger['history']
+    assert history['attempts'] == json.loads(original.read_text())['attempts'] + json.loads(repair.read_text())['attempts']
+    assert len(history['attempts']) == 4 and sum(row['reserved_device_seconds'] for row in history['attempts']) == 12000
+    assert history['source_ledger_path'] == 'prior-repair-ledger.json'
+    assert history['original_ledger_path'] == 'prior-training-ledger.json'
+    assert ledger['accounting']['historical_cost_already_in_global_actual'] is True
+    assert ledger['accounting']['released_unused_reservation'] is True
+    assert ledger['accounting']['authorization'] == 'explicit_owner_retry30_after_four_failed_attempts'
+    assert ledger['reserved_final_device_seconds'] == 7200
+    raw = repair.read_bytes()
+    repair.write_bytes(raw + b' ')
+    with pytest.raises(ValueError, match='SHA256'):
+        remote.retry_history(repair, original)
+    repair.write_bytes(raw)
+    original.write_bytes(original.read_bytes() + b' ')
+    with pytest.raises(ValueError, match='SHA256'):
+        remote.retry_history(repair, original)
+
+
+def test_retry30_fallback_real_driver_reserve_preserves_six_attempt_lifetime_and_no_double_charge(tmp_path, monkeypatch):
+    from tools import free_agent_train as driver
+    monkeypatch.setenv(remote.PROFILE_ENV, 'retry30')
+    repair, original = fixture_retry_ledgers(tmp_path, monkeypatch)
+    monkeypatch.setattr(driver, 'REPAIR40_PRIOR_LEDGER_SHA256', remote.digest(original))
+    monkeypatch.setattr(driver, 'RETRY30_PRIOR_LEDGER_SHA256', remote.digest(repair))
+    (tmp_path / 'prior-repair-ledger.json').write_bytes(repair.read_bytes())
+    (tmp_path / 'prior-training-ledger.json').write_bytes(original.read_bytes())
+    ledger_path = tmp_path / 'ledger.json'
+    remote.dump(ledger_path, remote.initial_ledger(
+        {'free_quota_verified': True, 'other_development_device_seconds': 10656,
+         'quota_observed_at': '2026-11-18T00:00:00+00:00'},
+        profile='retry30', prior_training_ledger=repair, original_training_ledger=original))
+    fallback = remote.retained_reservation(ledger_path, 'router', 10, 'failed', 'a' * 64, profile='retry30')
+    assert fallback['execution_profile'] == 'retry30' and fallback['reserved_device_seconds'] == 1800
+    # This must succeed despite 12,000 past reservations: their actual cost is
+    # already inside 10,656. Adding both again would incorrectly exceed 21,600.
+    vision = driver.reserve_attempt(ledger_path, 'vision', 'b' * 64, 2)
+    assert vision['reserved_device_seconds'] == 1800 and vision['execution_profile'] == 'retry30'
+    driver.finish_attempt(ledger_path, vision['id'], 'failed', 5, {'global_step': None})
+    remote.retained_reservation(ledger_path, 'vision', 6, 'failed', 'b' * 64, profile='retry30')
+    ledger = json.loads(ledger_path.read_text())
+    assert len(ledger['attempts']) + len(ledger['history']['attempts']) == 6
+    assert sum(row['reserved_device_seconds'] for row in ledger['attempts']) == 3600
+    assert ledger['accounting']['closed_actual_device_seconds'] + ledger['training_device_seconds_max'] == 14256
+    assert ledger['history']['attempts'] == json.loads(original.read_text())['attempts'] + json.loads(repair.read_text())['attempts']
+    assert (tmp_path / 'prior-repair-ledger.json').read_bytes() == repair.read_bytes()
+    assert (tmp_path / 'prior-training-ledger.json').read_bytes() == original.read_bytes()
+    with pytest.raises(ValueError):
+        driver.reserve_attempt(ledger_path, 'router', 'c' * 64, 2)
+    for mutation in ('authorization', 'history', 'final_reserve', 'actual_cap', 'identity_reuse'):
+        changed = json.loads(json.dumps(ledger))
+        if mutation == 'authorization':
+            changed['accounting']['authorization'] = ''
+        elif mutation == 'history':
+            changed['history']['attempts'].pop()
+        elif mutation == 'final_reserve':
+            changed['reserved_final_device_seconds'] = 0
+        elif mutation == 'actual_cap':
+            changed['other_development_device_seconds'] = 18001
+        else:
+            changed['attempts'][0]['id'] = changed['history']['attempts'][0]['id']
+        remote.dump(ledger_path, changed)
+        with pytest.raises((RuntimeError, ValueError)):
+            remote.retained_reservation(ledger_path, 'vision', 7, 'failed', 'b' * 64, profile='retry30')
 
 
 @pytest.mark.parametrize('mutation', ['failed', 'partial', 'gpu', 'source', 'model', 'environment'])
@@ -255,13 +373,17 @@ def test_pre_admission_child_failure_is_still_reserved_and_never_refunded(tmp_pa
         remote.retained_reservation(ledger, 'router', 25, 'failed', 'a' * 64)
 
 
-@pytest.mark.parametrize('profile', ['default', 'repair40'])
+@pytest.mark.parametrize('profile', ['default', 'repair40', 'retry30'])
 def test_router_failure_preserves_receipts_and_runs_vision_once_in_same_allocation(tmp_path, monkeypatch, profile):
     from tools.free_agent_train import config, identity
     monkeypatch.setenv(remote.PROFILE_ENV, profile)
     limits = remote.profile_limits(profile)
     inputs = fixture_inputs(tmp_path)
-    prior = fixture_prior_ledger(tmp_path, monkeypatch) if profile == 'repair40' else None
+    original = None
+    if profile == 'retry30':
+        prior, original = fixture_retry_ledgers(tmp_path, monkeypatch)
+    else:
+        prior = fixture_prior_ledger(tmp_path, monkeypatch) if profile == 'repair40' else None
     if prior:
         for task, proof_path in inputs[3].items():
             proof = json.loads(proof_path.read_text())
@@ -297,12 +419,15 @@ def test_router_failure_preserves_receipts_and_runs_vision_once_in_same_allocati
         value = json.loads(ledger.read_text())
         value['attempts'].append({'id': 'fixture-vision', 'task': 'vision', 'reserved_device_seconds': limits['reservation'],
                                   'allocated_gpus': 2, 'elapsed_wall_seconds': 0, 'status': 'completed'})
+        if profile != 'default':
+            value['attempts'][-1]['execution_profile'] = profile
         remote.dump(ledger, value)
         return {'seconds': 0, 'returncode': 0}
     monkeypatch.setattr(remote, 'command', fake_command)
-    result = remote.train_both(out, other_development_device_seconds=7300,
+    accounting = {'closed_actual_device_seconds': 10656} if profile == 'retry30' else {'other_development_device_seconds': 7300}
+    result = remote.train_both(out, **accounting,
                               quota_observed_at=datetime.now(timezone.utc).isoformat(),
-                              execution_profile=profile, prior_training_ledger=prior)
+                              execution_profile=profile, prior_training_ledger=prior, original_training_ledger=original)
     assert launched == ['router', 'vision']
     assert result['status'] == 'completed_with_failed_or_skipped_stages'
     assert result['tasks']['router']['status'] == 'failed' and result['tasks']['vision']['status'] == 'completed'
@@ -312,7 +437,13 @@ def test_router_failure_preserves_receipts_and_runs_vision_once_in_same_allocati
     ledger = json.loads((out / 'quota-ledger.json').read_text())
     assert sum(row['reserved_device_seconds'] for row in ledger['attempts']) == limits['training']
     assert json.loads((out / 'receipt.json').read_text())['ledger_sha256'] == remote.digest(out / 'quota-ledger.json')
-    if prior:
+    if profile == 'repair40':
         assert (out / 'prior-training-ledger.json').read_bytes() == prior.read_bytes()
         assert ledger['history']['attempts'] == json.loads(prior.read_text())['attempts']
         assert result['combined_development_reserved_device_seconds'] == 19300
+    elif profile == 'retry30':
+        assert (out / 'prior-repair-ledger.json').read_bytes() == prior.read_bytes()
+        assert (out / 'prior-training-ledger.json').read_bytes() == original.read_bytes()
+        assert result['combined_development_reserved_device_seconds'] == 14256
+        assert 'nontraining_development_device_seconds' not in result
+        assert result['historical_attempts_retained'] == 4 and result['lifetime_attempts_max'] == 6
