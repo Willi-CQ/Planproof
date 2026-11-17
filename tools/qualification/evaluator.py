@@ -27,7 +27,7 @@ def score_answer(prediction, label):
     if not label["answerable"]:
         reason = prediction.get("missing_fact", "")
         accepted_missing = [label.get("missing_fact", ""), *label.get("accepted_missing_facts", [])]
-        correct = (not failure and prediction.get("status") in {"abstain", "clarification"}
+        correct = (not failure and value is None and prediction.get("status") in {"abstain", "clarification"}
                    and isinstance(reason, str) and bool(reason.strip())
                    and normalized_text(reason) in {normalized_text(item) for item in accepted_missing}
                    and prediction.get("refusal_reason") in {"source_insufficient", "clarification_needed"})
@@ -237,7 +237,7 @@ def evaluate(manifest, annotations, predictions, spec, *, sealed=None, evidence=
         if row["numeric_answer"]:
             required.append("calculation_replayed")
         structural.append(bound and all(record.get(key) is True for key in required))
-        if not bound or not human(record.get("visual_review"), case["language"]):
+        if not bound or not human(record.get("visual_review"), case["language"], require_without_predictions=False):
             visual_missing += 1
         else:
             visual.append(record.get("visual_grounding") is True)

@@ -244,6 +244,8 @@ def test_generic_or_unrelated_abstention_does_not_count_as_correct_refusal():
     assert not score_answer(attempt, key)["correct"]
     attempt["missing_fact"] = "Missing verified scale"
     assert score_answer(attempt, key)["correct"]
+    attempt["value"] = 7
+    assert not score_answer(attempt, key)["correct"]
 
 
 def test_timing_and_cost_cannot_be_inferred_from_numeric_success(tmp_path):
@@ -341,3 +343,20 @@ def test_timing_style_cannot_be_relabelled_to_an_easier_bucket(tmp_path):
     timing = {"prediction_set_sha256": "match", "hardware": {"processor": "CPU", "profile": "fixture-only"},
               "samples": [{"case_id": case["id"], "kind": "cold", "style": "large_sheet", "seconds": 20, "success": True}]}
     assert timing_checks(timing, [case], load_spec(), "match")["warm_speed"]["status"] == "fail"
+
+
+def test_postrun_visual_reviewer_can_inspect_candidate_without_weakening_gold_review(tmp_path):
+    case = fixture_case(tmp_path)
+    data = manifest([case])
+    output = prediction(case, data)
+    reviewer = actor("fixture-postrun-reviewer")
+    reviewer["attested_without_predictions"] = False
+    checks = {"case_id": case["id"], "prediction_sha256": canonical_hash(output),
+              "source_anchors_valid": True, "ids_valid": True, "calculation_replayed": True,
+              "scope_preserved": True, "units_valid": True, "scale_supported": True,
+              "visual_grounding": True, "visual_review": reviewer}
+    result = evaluate(data, annotations(data, [label(case)]), [output], load_spec(), evidence={"checks": [checks]}, development=True)
+    assert result["checks"]["visual_grounding"]["status"] == "pass"
+    key = label(case)
+    key["review"] = reviewer
+    assert validate_label(key, case, reviewed=True)

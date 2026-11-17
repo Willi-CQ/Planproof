@@ -93,7 +93,7 @@ def case_map(rows):
     return result
 
 
-def human(record, language, excluded_id=None):
+def human(record, language, excluded_id=None, *, require_without_predictions=True):
     """Attestation/provenance gate, not biometric proof of reviewer identity."""
     return (
         isinstance(record, dict)
@@ -103,7 +103,7 @@ def human(record, language, excluded_id=None):
         and record["actor_id"] != excluded_id
         and record.get("attested_independent") is True
         and record.get("attested_source_checked") is True
-        and record.get("attested_without_predictions") is True
+        and (not require_without_predictions or record.get("attested_without_predictions") is True)
         and isinstance(record.get("languages"), list)
         and all(isinstance(item, str) for item in record["languages"])
         and language in record.get("languages", [])

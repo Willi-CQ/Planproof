@@ -112,7 +112,9 @@ Evidence is `{checks: [{case_id,prediction_sha256,source_anchors_valid,ids_valid
 scope_preserved,units_valid,scale_supported,calculation_replayed,visual_grounding,
 visual_review}]}`. Numeric outputs require calculation replay. Structural flags
 must come from actual source/scene/query validation. `visual_review` has the same
-human identity/language/independence/source attestations as label review; it records
+human identity/language/independence/source attestations as label review, except
+that a post-run evidence reviewer must see the returned answer/marks and does not
+attest absence of predictions. Hide system identity where practical. It records
 actual independent inspection, not a detector's confidence or agreement vote.
 Missing human visual review keeps that gate unknown even if arithmetic is exact.
 

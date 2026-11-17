@@ -95,6 +95,8 @@ def main(argv=None):
     args = arguments(argv)
     try:
         require_remote()
+        if args.out.exists():
+            invalid("Output destination already exists; preserve prior review/evaluation artifacts")
         if args.command == "report":
             report(read_json(args.result), args.out)
             print(json.dumps({"status": "written", "path": str(args.out)}))
