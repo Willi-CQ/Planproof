@@ -3,10 +3,12 @@
 Matching consumes the complete supported request; unfamiliar modifiers remain
 unresolved. Quantities are never inferred from language or model confidence.
 """
+import json
+import math
 import re
 import unicodedata
 
-from scene_query import QueryPlan
+from scene_query import MissingEvidence,QueryPlan
 
 
 def normalize(text):
@@ -156,7 +158,89 @@ def count_plan(question,scene,unit=None):
     return QueryPlan.model_validate({'queries':queries,'formula':'+'.join(queries) if len(queries)>1 else None,'unit':'count','interpretation':'rule:complete-count-intent'})
 
 
+REGION_REQUEST=re.compile(
+    r'what (room number|number|text) is printed inside page region (\[[^\[\]]+\]) '
+    r'\(normalized 0\.\.1000\)(?:\? return only the (number|text))?')
+REGION_ROUNDING=0.005  # Half one authored 0.01 normalized-coordinate rounding step.
+
+
+def region_request(question):
+    """Parse only the declared selected-page format; no implicit coordinate units."""
+    found=REGION_REQUEST.fullmatch(normalize(question))
+    if not found:
+        return None
+    kind,raw,only=found.groups()
+    if only and only!=('text' if kind=='text' else 'number'):
+        return None
+    try:
+        box=json.loads(raw)
+    except ValueError:
+        return None
+    if (not isinstance(box,list) or len(box)!=4
+            or any(type(value) not in (int,float) or not math.isfinite(value) for value in box)
+            or not 0<=box[0]<box[2]<=1000 or not 0<=box[1]<box[3]<=1000):
+        return None
+    return kind,box
+
+
+def region_text_plan(question,scene,unit=None):
+    """Read one visible source fact, never splice a cropped span or join guesses."""
+    request=region_request(question)
+    if request is None or scene is None or unit not in (None,'text'):
+        return None
+    kind,requested=request
+    bounds=[max(0,requested[0]-REGION_ROUNDING),max(0,requested[1]-REGION_ROUNDING),
+            min(1000,requested[2]+REGION_ROUNDING),min(1000,requested[3]+REGION_ROUNDING)]
+    by_id={obj.id:obj for obj in scene.objects}
+    def visible(obj):
+        return (obj.category in ('text','text_word') and obj.method in ('printed','user')
+                and not obj.attributes.get('evidence_invalidated') and not obj.attributes.get('ocr_proposal')
+                and not obj.attributes.get('source_clipped') and not obj.attributes.get('text_truncated'))
+    def contained(obj):
+        box=[value*1000/(scene.width if index%2==0 else scene.height) for index,value in enumerate(obj.bbox)]
+        return bounds[0]<=box[0] and bounds[1]<=box[1] and bounds[2]>=box[2] and bounds[3]>=box[3]
+    recorded=[obj for obj in scene.objects if visible(obj) and contained(obj)]
+    words=[obj for obj in recorded if obj.category=='text_word']
+    spans=[obj for obj in recorded if obj.category=='text']
+    candidates=(spans or words) if kind=='text' else (words or spans)
+    if kind=='text' and spans:
+        span_ids={obj.id for obj in spans}
+        if any(not span_ids.intersection(word.evidence_ids) for word in words):
+            return None  # Another partially enclosed source line also has text.
+    if kind!='text':
+        number=r'[a-z]?\d+(?:\.\d+)*[a-z]?' if kind=='room number' else r'[+-]?(?:\d+(?:[.,]\d+)?|\.\d+)'
+        candidates=[obj for obj in candidates if re.fullmatch(number,normalize(obj.label))]
+    def is_measurement(obj):
+        # A number immediately followed by a unit is not a room identifier. The
+        # parent source span remains available even if that unit is outside ROI.
+        values=[obj]
+        values.extend(by_id[identifier] for identifier in obj.evidence_ids if identifier in by_id)
+        token=re.escape(normalize(obj.label))
+        return any(re.search(r'(?<![\w])'+token+r'\s*(?:m2|m3|ft2|ft3|sqm|cm|mm|m|ft|feet|%)(?![\w])',
+                             normalize(source.label)) for source in values)
+    if kind=='room number':
+        candidates=[obj for obj in candidates if not is_measurement(obj)]
+    unique=[]
+    for obj in candidates:
+        # Native word/span representations and duplicate paint passes may agree
+        # exactly. Separate printed occurrences, even equal numbers, are ambiguous.
+        if any(normalize(obj.label)==normalize(other.label)
+               and max(abs(a-b)*1000/(scene.width if i%2==0 else scene.height)
+                       for i,(a,b) in enumerate(zip(obj.bbox,other.bbox)))<=0.01
+               for other in unique):
+            continue
+        unique.append(obj)
+    if len(unique)!=1:
+        return None
+    chosen=unique[0]
+    return QueryPlan.model_validate({'queries':{'q':{'operation':'select','selection':{
+        'category':chosen.category,'ids':[chosen.id],'normalized_bbox':bounds}}},'unit':'text',
+        'interpretation':'rule:source-region-text; selected-page bounds padded by at most 0.005/1000 for authored rounding'})
+
+
 def source_value_plan(question,scene,unit=None):
+    if 'page region' in normalize(question):
+        return region_text_plan(question,scene,unit)
     text=normalize(question)
     number=r'([a-z]?\d+(?:\.\d+)?[a-z]?)'
     label=r'(?:\s*\([«"\']?([^()«»"\']+)[»"\']?\))?'
@@ -191,6 +275,14 @@ def guard_plan(question,scene,plan,unit=None):
     """Reject known semantic mismatches; schema validity alone is insufficient."""
     plan=QueryPlan.model_validate(plan.model_dump() if isinstance(plan,QueryPlan) else plan)
     normalized=normalize(question)
+    if 'page region' in normalized:
+        # Legacy known_form recognized the exact authored question before this
+        # scene-aware parser existed. Replace that broad bbox plan with the same
+        # independently resolved single source fact; never concatenate ambiguity.
+        resolved=region_text_plan(question,scene,unit)
+        if resolved is None:
+            raise MissingEvidence('The selected page region has no unique visible printed text/number matching the complete request')
+        return resolved
     if plan.unit=='count':
         # These conditions require explicit source predicates which this compact
         # adapter does not implement. Reject in every wording, not only how-many.
