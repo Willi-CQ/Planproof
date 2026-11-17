@@ -45,6 +45,7 @@ def command(args, log, *, timeout=900, cwd=ROOT, env=None):
     started = time.monotonic()
     log = Path(log)
     log.parent.mkdir(parents=True, exist_ok=True)
+    print(json.dumps({"step": log.name, "event": "started"}), flush=True)
     with log.open("w", encoding="utf-8") as stream:
         process = subprocess.Popen(list(map(str, args)), cwd=cwd, env=env, stdout=stream,
                                    stderr=subprocess.STDOUT, start_new_session=True)
@@ -62,7 +63,9 @@ def command(args, log, *, timeout=900, cwd=ROOT, env=None):
     if returncode:
         print(log.read_text(errors="replace")[-4000:], flush=True)
         raise RuntimeError(f"{log.name}: exit{returncode}")
-    return {"seconds": time.monotonic() - started, "returncode": returncode}
+    result = {"seconds": time.monotonic() - started, "returncode": returncode}
+    print(json.dumps({"step": log.name, "event": "completed", **result}), flush=True)
+    return result
 
 
 def python311(out):
