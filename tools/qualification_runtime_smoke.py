@@ -326,6 +326,42 @@ def api_smoke(out, scratch, helper):
         receipt.update(status='passed', original_answer=24, user_corrected_answer=18,
                        original_artifact_sha256=original_hash, original_answer_preserved=True,
                        missing_scale_abstained=True, model_calls=0)
+        with pymupdf.open() as scaled:
+            sheet=scaled.new_page(width=297*72/25.4,height=420*72/25.4)
+            sheet.draw_rect([80,80,280,230],color=(0,0,0))
+            sheet.insert_text((110,120),'1.01')
+            sheet.insert_text((110,140),'Office')
+            sheet.insert_text((60,300),'Scale 1:100')
+            sheet.insert_text((60,320),'Format A3')
+            scaled_raw=scaled.tobytes()
+        scaled_upload=client.post('/api/documents',files={'file':('synthetic-scale.pdf',scaled_raw,'application/pdf')},data={'page':'1'})
+        scaled_upload.raise_for_status()
+        scaled_url='/api/v1/documents/'+scaled_upload.json()['document_id']
+        derived=client.post(scaled_url+'/ask',json={'question':'What is the area of room 1.01?','unit':'m2',
+                                                   'allow_gemini':False,'allow_nemotron':False})
+        derived.raise_for_status()
+        derived_value=derived.json().get('answer',{}).get('answer')
+        expected=(200/72*2.54)*(150/72*2.54)
+        if type(derived_value) not in (float,int) or abs(derived_value-expected)>expected*1e-6:
+            raise AssertionError('Declared PDF-scale measurement did not answer through actual HTTP')
+        geometry_proof=client.post(scaled_url+'/scene/verify',json={
+            'expected_revision':derived.json()['computation']['scene_revision'],
+            'source_sha256':hashlib.sha256(scaled_raw).hexdigest(),'computation':derived.json()['computation']})
+        geometry_proof.raise_for_status()
+        if not geometry_proof.json()['matched'] or len(geometry_proof.json().get('measurement_replays',[]))!=1:
+            raise AssertionError('Actual HTTP polygon/scale measurement did not replay')
+        if geometry_proof.json()['measurement_replays'][0]['independently_calibrated'] is not False:
+            raise AssertionError('Source scale was falsely presented as independent calibration')
+        helper.dump(out/'http-derived-area-answer.json',derived.json())
+        helper.dump(out/'http-derived-area-proof.json',geometry_proof.json())
+        for qualifier in ('printed','net floor','gross'):
+            constrained=client.post(scaled_url+'/ask',json={'question':f'What is the {qualifier} area of room 1.01?',
+                'unit':'m2','allow_gemini':False,'allow_nemotron':False})
+            constrained.raise_for_status()
+            if constrained.json().get('answer',{}).get('answer') is not None:
+                raise AssertionError('Derived generic geometry silently replaced requested '+qualifier+' basis')
+        receipt['source_declared_geometry']={'area_m2':derived_value,'polygon_and_scale_replayed':True,
+            'independently_calibrated':False,'printed_net_gross_not_substituted':True}
     helper.dump(out / 'http-runtime.json', receipt)
     return receipt
 
