@@ -215,6 +215,13 @@ def api_smoke(out, scratch, helper):
             pdf.insert_text((origin[0], origin[1] + 22), name)
             if area:
                 pdf.insert_text((origin[0], origin[1] + 44), area)
+        region_words=pdf.get_text('words')
+        def region_for(value):
+            word=next(item for item in region_words if item[4]==value)
+            return [round(coordinate*1000/(pdf.rect.width if index%2==0 else pdf.rect.height),2)
+                    for index,coordinate in enumerate(word[:4])]
+        number_region=region_for('1.01')
+        measured_region=region_for('24')
         raw = doc.tobytes()
     fixture = out / 'synthetic-http-rooms.pdf'
     fixture.write_bytes(raw)
@@ -236,6 +243,29 @@ def api_smoke(out, scratch, helper):
         original_hash = helper.digest(out / 'http-original-answer.json')
         if original.get('answer', {}).get('answer') != 24 or original.get('status') != 'ok':
             raise AssertionError('Native original source area did not answer through HTTP')
+        def region_question(box):
+            return f'What room number is printed inside page region {box} (normalized 0..1000)? Return only the number'
+        regional=client.post(url+'/ask',json={'question':region_question(number_region),'unit':'text',
+                                             'allow_gemini':False,'allow_nemotron':False})
+        regional.raise_for_status()
+        helper.dump(out/'http-region-text-answer.json',regional.json())
+        if regional.json().get('answer',{}).get('answer')!='1.01':
+            raise AssertionError('Source-bound room number did not answer through actual HTTP')
+        regional_proof=client.post(url+'/scene/verify',json={
+            'expected_revision':regional.json()['computation']['scene_revision'],
+            'source_sha256':receipt['source_sha256'],'computation':regional.json()['computation']})
+        regional_proof.raise_for_status()
+        if not regional_proof.json()['matched']:
+            raise AssertionError('Source-bound text evidence did not replay')
+        for name,box in [('ambiguous',[0,0,1000,1000]),('measurement',measured_region)]:
+            refusal=client.post(url+'/ask',json={'question':region_question(box),'unit':'text',
+                                               'allow_gemini':False,'allow_nemotron':False})
+            refusal.raise_for_status()
+            helper.dump(out/f'http-region-{name}-refusal.json',refusal.json())
+            if refusal.json().get('answer',{}).get('answer') is not None:
+                raise AssertionError('Regional room-number query accepted '+name+' evidence')
+        receipt['regional_text']={'source_number_read':True,'proof_replayed':True,
+                                  'ambiguous_region_refused':True,'measurement_not_room_number':True}
         proof_body = {'expected_revision': original['computation']['scene_revision'],
                       'source_sha256': receipt['source_sha256'], 'computation': original['computation']}
         verified = client.post(url + '/scene/verify', json=proof_body)
