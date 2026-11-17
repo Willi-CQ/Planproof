@@ -141,17 +141,46 @@ def readonly_packet(browser, path, out, ordinal, canonical_hash, public_manifest
         context.close()
 
 
-def draw_anchor(page):
-    page.locator("#drawing").scroll_into_view_if_needed()
-    bounds = page.locator("#drawing").bounding_box()
-    assert bounds and bounds["width"] > 0 and bounds["height"] > 0
-    x0, y0 = bounds["x"] + bounds["width"] * .1, bounds["y"] + bounds["height"] * .15
-    x1, y1 = bounds["x"] + bounds["width"] * .45, bounds["y"] + bounds["height"] * .5
-    page.mouse.move(x0, y0)
-    page.mouse.down()
-    page.mouse.move(x1, y1, steps=4)
-    page.mouse.up()
-    assert page.locator("#anchors rect").count() == 1
+def draw_anchor(page, out, role):
+    diagnostics = {"fixture_only": True, "role": role}
+    page.evaluate("""() => {
+      window.__qualificationPointerTrace=[];
+      const drawing=document.querySelector('#drawing');
+      for(const name of ['pointerdown','pointerup','pointercancel','dragstart','dragend']) {
+        drawing.addEventListener(name,event=>window.__qualificationPointerTrace.push({
+          type:event.type,target:event.target.id||event.target.tagName,
+          pointerId:event.pointerId,x:event.clientX,y:event.clientY
+        }),true);
+      }
+      drawing.scrollIntoView({block:'start',inline:'nearest',behavior:'instant'});
+    }""")
+    try:
+        bounds = page.locator("#drawing").bounding_box()
+        diagnostics["bounds"] = bounds
+        assert bounds and bounds["width"] > 0 and bounds["height"] > 0
+        x0, y0 = bounds["x"] + bounds["width"] * .1, bounds["y"] + bounds["height"] * .15
+        x1, y1 = bounds["x"] + bounds["width"] * .45, bounds["y"] + bounds["height"] * .5
+        diagnostics["points"] = [[x0, y0], [x1, y1]]
+        diagnostics["hit_targets"] = [page.evaluate("""p=>{
+          const e=document.elementFromPoint(p[0],p[1]);
+          return {tag:e?.tagName,id:e?.id,insideDrawing:!!e?.closest('#drawing')};
+        }""", point) for point in diagnostics["points"]]
+        assert all(target["insideDrawing"] for target in diagnostics["hit_targets"])
+        page.mouse.move(x0, y0)
+        page.mouse.down()
+        page.mouse.move(x1, y1, steps=4)
+        page.mouse.up()
+        page.wait_for_function("document.querySelectorAll('#anchors rect').length===1", timeout=3000)
+        diagnostics["events"] = page.evaluate("window.__qualificationPointerTrace")
+        assert any(event["type"] == "pointerup" for event in diagnostics["events"])
+        assert not any(event["type"] in {"dragstart", "pointercancel"} for event in diagnostics["events"])
+        return diagnostics
+    except Exception:
+        diagnostics["events"] = page.evaluate("window.__qualificationPointerTrace")
+        diagnostics["rectangles"] = page.locator("#anchors rect").count()
+        write_json(out / ("synthetic-" + role + "-pointer-failure.json"), diagnostics)
+        page.screenshot(path=str(out / ("synthetic-" + role + "-pointer-failure.png")), full_page=False)
+        raise
 
 
 def download_in_memory(page):
@@ -183,7 +212,7 @@ def synthetic_export_checks(browser, path, role, out, manifest, canonical_hash, 
         page.locator("#notes").fill("Synthetic browser engineering check only; not a real source annotation")
         page.locator("#acceptedText").fill("two\n2")
         page.locator("#checked").check()
-        draw_anchor(page)
+        pointer_diagnostics = draw_anchor(page, out, role)
         draft, draft_hash = download_in_memory(page)
         assert draft["role"] == role and draft["manifest_sha256"] == packet["manifest_sha256"]
         assert not human(draft["actor"], "en")
@@ -219,6 +248,7 @@ def synthetic_export_checks(browser, path, role, out, manifest, canonical_hash, 
         assert not events["external_requests"] and not events["page_errors"]
         return {"role": role, "fixture_only": True, "actual_human_review": False,
                 "raw_human_exports_retained": False, "pointer_anchor_source_bound": True,
+                "pointer_diagnostics": pointer_diagnostics,
                 "manifest_export_bound": True, "source_question_xss_safe": True,
                 "unattested_export_rejected_as_human_review": True,
                 "resume_requires_renewed_attestation": True, "mobile_overflow": False,
