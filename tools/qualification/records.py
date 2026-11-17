@@ -13,7 +13,7 @@ ANNOTATION_SCHEMA = "planproof-qualification-annotations-v1"
 PUBLIC_CASE_FIELDS = {
     "id", "group_id", "drawing_id", "source_sha256", "source_path", "page_index",
     "family", "language", "style", "real_world", "question", "unit", "companions",
-    "freshness", "rights", "timing_style",
+    "freshness", "rights", "timing_style", "question_type",
 }
 REQUIRED_CASE_FIELDS = {
     "id", "group_id", "drawing_id", "source_sha256", "source_path", "page_index",
