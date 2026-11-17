@@ -90,7 +90,102 @@ def normalized_unit(value):
     return 'count' if unit in ('items', 'doors', 'windows') else unit
 
 
-def score_closed(closed_root, key_path, expected_key_sha256):
+def input_track(case):
+    suffix = Path(case.get('source_path') or case.get('drawing_id') or '').suffix.lower()
+    return 'single_pdf' if suffix == '.pdf' else 'raster_image' if suffix in ('.png', '.jpg', '.jpeg') else 'other_input'
+
+
+def case_diagnostic(case, row, gold):
+    """Describe recorded outcomes, not an inferred root cause or visual truth."""
+    key = gold.get(case['id'])
+    single = grade([case], [row], {case['id']: key} if key is not None else {})
+    answer = row.get('answer') or {}
+    value = answer.get('answer')
+    answered = answer.get('status') == 'answered' and value is not None
+    returned_numeric = answered and type(value) in (int, float) and math.isfinite(value)
+    if key is None:
+        reason = 'reference_key_unavailable'
+    elif numeric(key.get('expected')) is None:
+        reason = 'reference_value_not_numeric'
+    elif key.get('type') not in ('count', 'area'):
+        reason = 'reference_type_not_graded'
+    elif single['reference_matches']:
+        reason = 'reference_match'
+    elif row['status'] != 'completed':
+        reason = 'recorded_runtime_failure'
+    elif not returned_numeric:
+        reason = 'no_returned_numeric_answer'
+    else:
+        expected_unit = 'count' if key['type'] == 'count' else str(key.get('unit') or 'm2').replace('²', '2')
+        reason = 'returned_unit_mismatch' if normalized_unit(answer.get('unit')) != expected_unit else 'numeric_reference_mismatch'
+    computation = row.get('computation') or {}
+    plan = computation.get('plan') or {}
+    queries = plan.get('queries') or {}
+    targets, scopes = [], []
+    for query in queries.values():
+        for selection in (query.get('selection'), query.get('other')):
+            if not selection:
+                continue
+            if selection.get('category') is not None:
+                targets.append(selection['category'])
+            if selection.get('within') is not None:
+                scopes.append(selection['within'])
+            scopes.extend(selection.get('exclude_within') or [])
+    proof = row.get('scene_proof') or {}
+    scene = row.get('scene') or {}
+    warnings = proof.get('warnings', scene.get('warnings', []))
+    return {'runtime_status': row['status'], 'runtime_error_type': row.get('error_type'),
+            'returned_answer': answered, 'returned_numeric': returned_numeric,
+            'graded': bool(single['graded_questions']), 'graded_numeric_answer': bool(single['numeric_answers']),
+            'reference_match': bool(single['reference_matches']) if single['graded_questions'] else None,
+            'wrong_numeric': bool(single['wrong_numeric']) if single['graded_questions'] else None,
+            'grading_reason': reason, 'answer': value, 'answer_status': answer.get('status'), 'unit': answer.get('unit'),
+            'selected_targets': list(dict.fromkeys(targets)), 'recorded_scope_ids': list(dict.fromkeys(scopes)),
+            'recorded_plan': plan or None, 'recorded_stop_reason': row.get('stop_reason'),
+            'recorded_uncertainties': answer.get('uncertainties', []), 'compiler_origin': row.get('compiler_origin'),
+            'local_compiler_calls': row.get('local_compiler_calls'), 'seconds': row.get('seconds'),
+            'ingestion_seconds': scene.get('ingestion_seconds'), 'scene_warnings': warnings,
+            'scene_warnings_source': 'scene_proof' if 'warnings' in proof else 'scene_summary' if 'warnings' in scene else 'not_recorded'}
+
+
+def diagnostics(cases, predictions, gold, evaluated_revision=None, current_revision=None):
+    by_variant = {variant: {row['case_id']: row for row in rows} for variant, rows in predictions.items()}
+    records = []
+    paired = Counter({key: 0 for key in ('both_correct', 'baseline_only', 'candidate_only', 'neither', 'unknown')})
+    for case in cases:
+        outcomes = {variant: case_diagnostic(case, rows[case['id']], gold) for variant, rows in by_variant.items()}
+        baseline, candidate = outcomes['baseline']['reference_match'], outcomes['candidate']['reference_match']
+        pair = 'unknown' if baseline is None or candidate is None else 'both_correct' if baseline and candidate else 'baseline_only' if baseline else 'candidate_only' if candidate else 'neither'
+        paired[pair] += 1
+        records.append({'case_id': case['id'], 'drawing_id': case['drawing_id'], 'source_sha256': case['source_sha256'],
+                        'question': case['question'], 'input_track': input_track(case), 'family': case.get('family') or 'unknown',
+                        'language': case.get('language') or 'unknown', 'reference': gold.get(case['id']),
+                        'paired_outcome': pair, **outcomes})
+    slices = {}
+    for name, categorizer in [('input_track', input_track), ('family', lambda case: case.get('family') or 'unknown'),
+                              ('language', lambda case: case.get('language') or 'unknown')]:
+        groups = {}
+        for case in cases:
+            groups.setdefault(categorizer(case), []).append(case)
+        slices[name] = {}
+        for label, selected in sorted(groups.items()):
+            slices[name][label] = {'questions': len(selected), **{
+                variant: grade(selected, [rows[case['id']] for case in selected], gold)
+                for variant, rows in by_variant.items()}}
+    limits = ('Exploratory publisher-reference diagnostics of already frozen predictions only. '
+              'Recorded metadata does not establish failure causes or visual correctness. '
+              'Later native/text or other code changes are not evaluated by these predictions; '
+              'this is not qualification or a score for the current checkout.')
+    context = {'evaluated_source_revision': evaluated_revision, 'current_source_revision': current_revision,
+               'qualified': False, 'labels_independently_reviewed': False, 'limits': limits}
+    return {'cases': {'schema': 'planproof-development-case-diagnostics-v1', 'questions': len(cases),
+                      'comparison_context': context, 'cases': records}, 'slices': slices,
+            'paired': {'questions': len(cases), 'graded_pairs': len(cases) - paired['unknown'], **dict(paired),
+                       'qualified': False, 'limits': 'All admitted questions retained; missing/ungraded keys stay unknown.'},
+            'comparison_context': context}
+
+
+def score_closed(closed_root, key_path, expected_key_sha256, evaluated_revision=None, current_revision=None):
     guard()
     if not isinstance(expected_key_sha256, str) or not re.fullmatch(r'[a-f0-9]{64}', expected_key_sha256):
         raise ValueError('Exact separately approved REFERENCE key export SHA256 is required')
@@ -170,6 +265,8 @@ def score_closed(closed_root, key_path, expected_key_sha256):
         gold[identifier] = {'expected': key.get('expected'), 'type': key.get('type'), 'unit': key.get('unit')}
     summary = {variant: grade(cases, rows, gold) for variant, rows in predictions.items()}
     summary['timing_limit'] = 'Original run order/hardware/cache caveats remain; this separate grading job performs no inference or latency comparison.'
+    details = diagnostics(cases, predictions, gold, evaluated_revision, current_revision)
+    summary.update(slices=details['slices'], paired=details['paired'], comparison_context=details['comparison_context'])
     unavailable = [case['id'] for case in cases if case['id'] not in gold or numeric(gold[case['id']].get('expected')) is None or gold[case['id']].get('type') not in ('count', 'area')]
     receipt = {'schema': 'planproof-isolated-development-reference-score-v1', 'status': 'completed_development_only',
                'qualified': False, 'training': False, 'model_inference': False, 'hosted_calls': 0, 'new_paid_eur': 0,
@@ -178,7 +275,8 @@ def score_closed(closed_root, key_path, expected_key_sha256):
                'selected_manifest_sha256': digest(manifest_path), 'predictions_closed_sha256': digest(closure_path),
                'prediction_sha256': prediction_hashes, 'questions': len(cases), 'available_key_records': len(gold),
                'unavailable_numeric_key_ids': unavailable, 'grading_protocol': 'publisher-count-exact-area-2percent-v1'}
-    return {'summary': summary, 'receipt': receipt}
+    receipt['comparison_context'] = details['comparison_context']
+    return {'summary': summary, 'receipt': receipt, 'cases': details['cases']}
 
 
 def mounted(relative, kind):
@@ -191,6 +289,8 @@ def main():
     parser.add_argument('--closed-root')
     parser.add_argument('--keys')
     parser.add_argument('--key-sha256', default=os.getenv('QUALIFICATION_REFERENCE_KEYS_SHA256'))
+    parser.add_argument('--evaluated-source-revision', default=os.getenv('QUALIFICATION_EVALUATED_SOURCE_REVISION'))
+    parser.add_argument('--current-source-revision', default=os.getenv('QUALIFICATION_CURRENT_SOURCE_REVISION'))
     args = parser.parse_args()
     guard()
     out = Path('/kaggle/working/development-score-results')
@@ -200,9 +300,10 @@ def main():
         keys = [Path(args.keys)] if args.keys else mounted('selected-reference-keys.json', 'datasets')
         if len(roots) != 1 or len(keys) != 1:
             raise ValueError('Attach exactly one closed prediction output and one isolated selected REFERENCE key export')
-        result = score_closed(roots[0], keys[0], args.key_sha256)
+        result = score_closed(roots[0], keys[0], args.key_sha256, args.evaluated_source_revision, args.current_source_revision)
         receipt = result['receipt']
         dump(out / 'development-summary.json', result['summary'])
+        dump(out / 'development-cases.json', result['cases'])
     except Exception as exc:
         receipt = {'schema': 'planproof-isolated-development-reference-score-v1', 'status': 'failed',
                    'qualified': False, 'model_inference': False, 'training': False, 'hosted_calls': 0,

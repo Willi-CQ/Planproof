@@ -167,3 +167,115 @@ def test_selection_excludes_explicit_length_and_unknown_measurement_before_infer
             {**base, 'id': 'unknown', 'question_type': None, 'unit': None}]
     selected, _ = prediction.select_cases({'split': 'development', 'input_track': 'single_file', 'cases': rows}, root)
     assert [case['id'] for case in selected] == ['area']
+
+
+def diagnostic_fixture(tmp_path):
+    """Forty synthetic metadata cases; no source rendering/model output involved."""
+    root = tmp_path / 'closed-forty'
+    root.mkdir()
+    cases, keys = [], []
+    predictions = {'baseline': [], 'candidate': []}
+    for index in range(40):
+        family = 'count' if index < 20 else 'measurement' if index % 2 == 0 else 'scope'
+        kind, unit = ('area', 'm2') if family == 'measurement' else ('count', 'count')
+        path = root / ('synthetic-' + str(index) + ('.png' if index < 20 else '.pdf'))
+        path.write_bytes(('Synthetic grading metadata only ' + str(index)).encode())
+        case = {'id': str(index), 'drawing_id': path.name, 'question': 'Synthetic grading question ' + str(index),
+                'source_path': path.name, 'source_sha256': prediction.digest(path), 'family': family,
+                'language': ('en', 'de', 'fi', 'fr')[index % 4], 'unit': unit, 'question_type': kind}
+        cases.append(case)
+        if index != 39:
+            keys.append({**{name: case[name] for name in ('drawing_id', 'question', 'source_sha256')},
+                         'case_id': str(index), 'expected': 2, 'type': kind, 'unit': unit})
+        for variant in predictions:
+            correct = index % 5 in ((0, 1) if variant == 'baseline' else (0, 2))
+            value = None if index % 5 == 4 and variant == 'baseline' else 2 if correct else 3
+            status = 'failed' if index == 7 and variant == 'baseline' else 'completed'
+            if status == 'failed':
+                value = None
+            actual_unit = 'ft2' if index == 22 and variant == 'candidate' else unit
+            predictions[variant].append({'case_id': str(index), 'variant': variant,
+                'source_sha256': case['source_sha256'], 'question': case['question'], 'status': status, 'hosted_calls': 0,
+                'answer': {'status': 'abstain' if value is None else 'answered', 'answer': value, 'unit': actual_unit,
+                           'uncertainties': ['Synthetic fixture-only missing facts'] if value is None else []},
+                'computation': {'plan': {'queries': {'q': {'operation': 'sum' if kind == 'area' else 'count',
+                                                        'selection': {'category': 'room' if kind == 'area' else 'window'}}}, 'unit': unit}},
+                'stop_reason': 'MissingEvidence' if value is None else 'answered', 'seconds': index / 10,
+                'scene': {'ingestion_seconds': 1}, 'scene_proof': {'warnings': ['Synthetic fixture warning']},
+                'compiler_origin': 'synthetic_fixture', 'local_compiler_calls': 0})
+    prediction.dump(root / 'selected-manifest.json', {'split': 'development', 'input_track': 'single_file',
+                                                     'keys_in_candidate_context': False, 'qualified': False, 'cases': cases})
+    for variant, rows in predictions.items():
+        (root / (variant + '-predictions.jsonl')).write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    prediction.close_predictions(root)
+    export = {'schema': 'planproof-selected-reference-keys-v1', 'partition': 'reference_only',
+              'original_reference_sha256': evaluator.REFERENCE_SHA256, 'labels_independently_reviewed': False,
+              'use_policy': 'evaluation_reference_only_no_training_or_tuning', 'cases': keys}
+    key_path = tmp_path / 'selected-reference-keys.json'
+    bind_export(root, key_path, export)
+    return root, key_path, cases, predictions, {key['case_id']: key for key in keys}
+
+
+def test_diagnostic_slices_partition_all_counts_without_changing_top_level_grading(tmp_path):
+    root, key_path, cases, predictions, gold = diagnostic_fixture(tmp_path)
+    result = evaluator.score_closed(root, key_path, prediction.digest(key_path))
+    summary = result['summary']
+    assert summary['slices']['input_track']['raster_image']['questions'] == 20
+    assert summary['slices']['input_track']['single_pdf']['questions'] == 20
+    for variant in ('baseline', 'candidate'):
+        assert summary[variant] == prediction.grade(cases, predictions[variant], gold)
+        for slices in summary['slices'].values():
+            for metric, value in summary[variant].items():
+                if type(value) is int:
+                    assert sum(item[variant][metric] for item in slices.values()) == value
+    assert set(summary['slices']['family']) == {'count', 'measurement', 'scope'}
+    assert set(summary['slices']['language']) == {'en', 'de', 'fi', 'fr'}
+
+
+def test_paired_diagnostics_keep_unknown_numeric_key_in_forty_case_denominator(tmp_path):
+    root, key_path, _, _, _ = diagnostic_fixture(tmp_path)
+    result = evaluator.score_closed(root, key_path, prediction.digest(key_path))
+    paired = result['summary']['paired']
+    assert paired['questions'] == 40 and paired['graded_pairs'] == 39 and paired['unknown'] == 1
+    assert sum(paired[name] for name in ('both_correct', 'baseline_only', 'candidate_only', 'neither', 'unknown')) == 40
+    records = {row['case_id']: row for row in result['cases']['cases']}
+    assert len(records) == 40
+    assert records['0']['paired_outcome'] == 'both_correct'
+    assert records['1']['paired_outcome'] == 'baseline_only'
+    assert records['2']['paired_outcome'] == 'candidate_only'
+    assert records['3']['paired_outcome'] == 'neither'
+    assert records['39']['paired_outcome'] == 'unknown'
+    assert records['39']['candidate']['returned_numeric']
+    assert not records['39']['candidate']['graded_numeric_answer']
+    assert records['39']['candidate']['reference_match'] is None
+    assert records['39']['candidate']['grading_reason'] == 'reference_key_unavailable'
+
+
+def test_case_diagnostics_record_targets_failure_metadata_and_revision_limits_faithfully(tmp_path):
+    root, key_path, _, _, _ = diagnostic_fixture(tmp_path)
+    result = evaluator.score_closed(root, key_path, prediction.digest(key_path),
+                                    evaluated_revision='synthetic-frozen-revision', current_revision='synthetic-later-revision')
+    records = {row['case_id']: row for row in result['cases']['cases']}
+    wrong_unit = records['22']['candidate']
+    assert wrong_unit['grading_reason'] == 'returned_unit_mismatch'
+    assert wrong_unit['selected_targets'] == ['room']
+    assert wrong_unit['scene_warnings'] == ['Synthetic fixture warning']
+    assert wrong_unit['scene_warnings_source'] == 'scene_proof'
+    assert wrong_unit['seconds'] == 2.2 and wrong_unit['ingestion_seconds'] == 1
+    missing = records['4']['baseline']
+    assert missing['recorded_stop_reason'] == 'MissingEvidence'
+    assert missing['recorded_uncertainties'] == ['Synthetic fixture-only missing facts']
+    assert 'inferred_cause' not in missing
+    context = result['summary']['comparison_context']
+    assert context['evaluated_source_revision'] == 'synthetic-frozen-revision'
+    assert context['current_source_revision'] == 'synthetic-later-revision'
+    assert not context['qualified'] and 'not evaluated' in context['limits']
+
+
+def test_absent_recorded_metadata_is_not_replaced_with_a_guessed_cause(tmp_path):
+    root, key_path, _ = fixture(tmp_path)
+    result = evaluator.score_closed(root, key_path, prediction.digest(key_path))
+    baseline = result['cases']['cases'][0]['baseline']
+    assert baseline['selected_targets'] == [] and baseline['recorded_stop_reason'] is None
+    assert baseline['scene_warnings'] == [] and baseline['scene_warnings_source'] == 'not_recorded'
+    assert result['summary']['comparison_context']['evaluated_source_revision'] is None
