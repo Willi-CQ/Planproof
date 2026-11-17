@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from contextlib import nullcontext
+import hashlib
 import json
 import math
 import os
@@ -198,6 +199,31 @@ def verify_capsule(task, adapter_root, training_receipt, model_root, environment
             'save_reload_parity': True, 'qualified': False}
 
 
+def native_generation_tokens(processor):
+    tokenizer = processor.tokenizer if hasattr(processor, 'tokenizer') else processor
+    eos, pad = tokenizer.eos_token_id, tokenizer.pad_token_id
+    if type(eos) is not int or eos < 0:
+        raise ValueError('Pinned tokenizer requires one nonnegative native EOS token ID')
+    if pad is not None and (type(pad) is not int or pad < 0):
+        raise ValueError('Pinned tokenizer has an invalid PAD token ID')
+    return {'eos_token_id': eos, 'pad_token_id': eos if pad is None else pad}
+
+
+def align_native_generation_tokens(model, processor):
+    """Align generation to the pinned native tokenizer; never rewrite assets."""
+    tokens = native_generation_tokens(processor)
+    for config in (model.config, getattr(model.config, 'text_config', None), model.generation_config):
+        if config is not None:
+            for key, value in tokens.items():
+                setattr(config, key, value)
+    template = getattr(processor, 'chat_template', None)
+    if not isinstance(template, str) or not template:
+        raise ValueError('Pinned native processor chat template is missing')
+    return {**tokens, 'native_chat_template_sha256': hashlib.sha256(template.encode()).hexdigest(),
+            'processor_assets_source': 'Pinned verified base processor; no exported training-template substitution',
+            'tokenizer_or_processor_assets_modified': False}
+
+
 def load_model(task, model_root, adapter_root):
     import torch
     from peft import PeftModel, prepare_model_for_kbit_training
@@ -222,9 +248,7 @@ def load_model(task, model_root, adapter_root):
     model.eval()
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
-    tokenizer = processor.tokenizer if hasattr(processor, 'tokenizer') else processor
-    if tokenizer.pad_token_id is None:
-        tokenizer.pad_token = tokenizer.eos_token
+    align_native_generation_tokens(model, processor)
     return model, processor
 
 
@@ -251,13 +275,14 @@ def generate_one(model, processor, task, row, mode, packet_root, seconds):
         raise ValueError('Source-only held-out prompt exceeds its frozen context cap')
     batch = {key: value.to('cuda:0') for key, value in batch.items()}
     tokenizer = processor.tokenizer if hasattr(processor, 'tokenizer') else processor
+    native_tokens = native_generation_tokens(processor)
     context = model.disable_adapter() if mode == 'base' else nullcontext()
     with context, torch.inference_mode(), torch.autocast('cuda', dtype=torch.float16):
         generated = model.generate(**batch, max_new_tokens=256 if task == 'router' else 512, do_sample=False,
                                    temperature=None, top_p=None, top_k=None, max_time=min(seconds, CASE_SECONDS),
-                                   use_cache=True, logits_processor=[FiniteScores()], pad_token_id=tokenizer.pad_token_id)
+                                   use_cache=True, logits_processor=[FiniteScores()], **native_tokens)
     tokens = generated[0, input_tokens:]
-    ended = bool(tokens.numel()) and int(tokens[-1]) == tokenizer.eos_token_id
+    ended = bool(tokens.numel()) and int(tokens[-1]) == native_tokens['eos_token_id']
     return {'status': 'answered' if ended else 'truncated', 'output': tokenizer.decode(tokens, skip_special_tokens=True),
             'input_tokens': input_tokens, 'generated_tokens': int(tokens.numel())}
 
@@ -413,6 +438,7 @@ def main(argv=None):
             receipt['allocated_devices'] = training.allocated_devices()
             model, processor = load_model(args.task, args.model_root, args.adapter_root)
             receipt['models_loaded'] = True
+            receipt['native_generation_contract'] = align_native_generation_tokens(model, processor)
             predict_pairs(args.task, args.packet_root, args.out, model, processor)
             receipt.update(status='predictions_closed_pending_separate_score',
                            evaluation_closure_sha256=digest(args.out / 'evaluation-closed.json'))

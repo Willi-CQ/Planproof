@@ -1,6 +1,9 @@
 """Remote CPU fixtures only: no model load, optimizer, inference or rendering."""
 import json
 from pathlib import Path
+from contextlib import nullcontext
+from types import SimpleNamespace
+import sys
 
 import pytest
 
@@ -9,6 +12,81 @@ from tools import free_agent_adapter_evaluate_remote as evaluate
 
 TARGET = {'operation': 'count', 'scope': 'ORACLE_VALUE_NEVER_IN_PACKET', 'steps': [],
           'escalation': 'none', 'quantity_basis': 'generic'}
+
+
+@pytest.mark.parametrize('eos,pad', [(None, 0), (True, 0), (-1, 0), ([2, 3], 0), (2, True), (2, -1)])
+def test_native_generation_refuses_missing_ambiguous_or_noninteger_token_ids(eos, pad):
+    with pytest.raises(ValueError):
+        evaluate.native_generation_tokens(SimpleNamespace(eos_token_id=eos, pad_token_id=pad))
+
+
+@pytest.mark.parametrize('last_token,expected_status', [(248046, 'answered'), (7, 'truncated')])
+def test_actual_generation_call_uses_native_eos_despite_mismatched_base_config_without_mutating_processor(
+        tmp_path, monkeypatch, last_token, expected_status):
+    """Exercise generate_one's real call wiring with explicitly fake tensors.
+
+    No Torch/Transformers model or CUDA operation is loaded. The fake generator
+    checks the actual kwargs; the terminal-token assertion remains strict.
+    """
+    asset = tmp_path / 'chat_template.jinja'
+    asset.write_text('native pinned template fixture', encoding='utf-8')
+    original_asset_sha = evaluate.digest(asset)
+    calls = []
+    class Inputs:
+        shape = (1, 3)
+        def to(self, device):
+            assert device == 'cuda:0'
+            return self
+    class Tokens:
+        def numel(self):
+            return 2
+        def __getitem__(self, key):
+            assert key == -1
+            return last_token
+    class Generated:
+        def __getitem__(self, key):
+            assert key[0] == 0 and key[1].start == 3
+            return Tokens()
+    class Processor:
+        eos_token_id = 248046
+        pad_token_id = None
+        chat_template = asset.read_text()
+        def apply_chat_template(self, turns, **kwargs):
+            calls.append(('template', turns, kwargs))
+            assert kwargs == {'tokenize': True, 'add_generation_prompt': True, 'enable_thinking': False,
+                              'return_dict': True, 'return_tensors': 'pt'}
+            return {'input_ids': Inputs(), 'attention_mask': Inputs()}
+        def decode(self, tokens, **kwargs):
+            assert kwargs == {'skip_special_tokens': True}
+            return 'native output; no oracle value'
+        def save_pretrained(self, *args, **kwargs):
+            pytest.fail('Generation must not save or rewrite processor assets')
+    class Model:
+        config = SimpleNamespace(eos_token_id=7, pad_token_id=8, text_config=SimpleNamespace(eos_token_id=9))
+        generation_config = SimpleNamespace(eos_token_id=7, pad_token_id=8)
+        def disable_adapter(self):
+            return nullcontext()
+        def generate(self, **kwargs):
+            calls.append(('generate', kwargs))
+            assert kwargs['eos_token_id'] == 248046 and kwargs['pad_token_id'] == 248046
+            assert kwargs['do_sample'] is False and kwargs['max_time'] == 14
+            return Generated()
+    monkeypatch.setitem(sys.modules, 'torch', SimpleNamespace(inference_mode=nullcontext,
+                        autocast=lambda *args, **kwargs: nullcontext(), float16='synthetic-fp16'))
+    monkeypatch.setitem(sys.modules, 'transformers', SimpleNamespace(LogitsProcessor=object))
+    model, processor = Model(), Processor()
+    row = {'prompt': [{'role': 'user', 'content': 'Read the provided source.'}]}
+    # generate_one must override EOS on the call even if the caller did not
+    # normalize the base generation_config beforehand.
+    result = evaluate.generate_one(model, processor, 'router', row, 'base', tmp_path, 14)
+    assert result['status'] == expected_status
+    assert model.generation_config.eos_token_id == 7
+    audit = evaluate.align_native_generation_tokens(model, processor)
+    assert model.generation_config.eos_token_id == model.config.eos_token_id == model.config.text_config.eos_token_id == 248046
+    assert audit['tokenizer_or_processor_assets_modified'] is False
+    assert processor.pad_token_id is None and processor.eos_token_id == 248046
+    assert processor.chat_template == asset.read_text() and evaluate.digest(asset) == original_asset_sha
+    assert calls[0][1] is row['prompt']
 
 
 def owned_fixture(tmp_path, monkeypatch, task='router'):
