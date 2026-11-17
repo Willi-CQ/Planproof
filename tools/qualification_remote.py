@@ -76,6 +76,7 @@ def clean_credentials():
 
 def checks(source, out, receipt):
     clean_credentials()
+    (source/'.artifacts').mkdir(exist_ok=True)
     stages = receipt['stages']
     stages['dependencies'] = command([sys.executable, '-m', 'pip', 'install', '-r', 'backend/requirements-scene.txt', '-e', 'feedback[test]', 'ruff==0.11.13'], source, out/'dependencies.log')
     paths = []

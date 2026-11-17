@@ -48,7 +48,12 @@ def anchors(scene, calculation):
         items.append({'id': identifier, 'category': obj.category, 'label': obj.label,
                       'number': obj.number, 'method': obj.method, 'reader': obj.reader,
                       'canonical_bbox': obj.bbox, 'page_index': scene.page_index,
-                      'source_sha256': scene.source_sha256, 'parent': obj.parent})
+                      'source_sha256': scene.source_sha256, 'parent': obj.parent,
+                      'polygon': obj.polygon, 'quantities': obj.quantities,
+                      'evidence_ids': obj.evidence_ids,
+                      'basis': {key: value for key, value in obj.attributes.items()
+                                if key in ('quantity_basis', 'boundary_basis', 'ocr_proposal',
+                                           'membership_unresolved', 'evidence_invalidated', 'correction_note')}})
     return items
 
 
