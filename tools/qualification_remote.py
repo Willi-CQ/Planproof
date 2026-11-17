@@ -249,12 +249,18 @@ def data_packet(source, out, receipt):
             payload = archive.read(members[path])
             text_pdf_files+=1
             text_pdf_bytes+=len(payload)
+            if text_pdf_files%8==1:
+                print(json.dumps({'phase':'source_text_file','index':text_pdf_files,'path':path,'bytes':len(payload)}),flush=True)
             if hashlib.sha256(payload).hexdigest() in hashes:
                 continue
             try:
                 with pymupdf.open(stream=payload, filetype='pdf') as doc:
                     page = doc[0]
-                    for block in page.get_text('dict')['blocks']:
+                    # DICT defaults to embedding image binaries. Transcription
+                    # needs only text; decoding/re-encoding large scan images here
+                    # can dominate preparation despite a small PDF file size.
+                    flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+                    for block in page.get_text('dict',flags=flags)['blocks']:
                         for line in block.get('lines', []):
                             for span in line.get('spans', []):
                                 if re.fullmatch(r'[a-zA-Z]?\d+\.\d+', span['text'].strip()):
