@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -45,12 +46,23 @@ def command(args, log, *, timeout=900, cwd=ROOT, env=None):
     log = Path(log)
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("w", encoding="utf-8") as stream:
-        run = subprocess.run(list(map(str, args)), cwd=cwd, env=env, stdout=stream,
-                             stderr=subprocess.STDOUT, timeout=timeout, check=False)
-    if run.returncode:
+        process = subprocess.Popen(list(map(str, args)), cwd=cwd, env=env, stdout=stream,
+                                   stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            returncode = process.wait(timeout=timeout)
+        except BaseException:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(timeout=8)
+            raise
+    if returncode:
         print(log.read_text(errors="replace")[-4000:], flush=True)
-        raise RuntimeError(f"{log.name}: exit{run.returncode}")
-    return {"seconds": time.monotonic() - started, "returncode": run.returncode}
+        raise RuntimeError(f"{log.name}: exit{returncode}")
+    return {"seconds": time.monotonic() - started, "returncode": returncode}
 
 
 def python311(out):
