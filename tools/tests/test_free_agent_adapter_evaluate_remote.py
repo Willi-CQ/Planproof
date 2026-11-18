@@ -1,7 +1,7 @@
 """Remote CPU fixtures only: no model load, optimizer, inference or rendering."""
 import json
 from contextlib import nullcontext
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 import sys
 
 import pytest
@@ -86,6 +86,64 @@ def test_actual_generation_call_uses_native_eos_despite_mismatched_base_config_w
     assert processor.pad_token_id is None and processor.eos_token_id == 248046
     assert processor.chat_template == asset.read_text() and evaluate.digest(asset) == original_asset_sha
     assert calls[0][1] is row['prompt']
+
+
+@pytest.mark.parametrize('task', ['router', 'vision'])
+@pytest.mark.parametrize('protocol', ['v1', 'v2', 'v3'])
+def test_actual_generate_wiring_preserves_legacy_limits_and_matches_v3_generous_limits(tmp_path, monkeypatch, task, protocol):
+    """Call production generate_one with fake runtime objects; never run a model."""
+    from PIL import Image
+    class Input:
+        shape = (1, 3)
+        def to(self, device):
+            return self
+    class Tokens:
+        def numel(self):
+            return 2
+        def __getitem__(self, key):
+            return 248046
+    class Generated:
+        def __getitem__(self, key):
+            return Tokens()
+    class Processor:
+        eos_token_id, pad_token_id = 248046, 0
+        def apply_chat_template(self, turns, **kwargs):
+            assert kwargs['enable_thinking'] is False
+            return {'input_ids': Input()}
+        def decode(self, tokens, **kwargs):
+            return ' 007.04 \r\n'
+    calls = []
+    class Model:
+        def disable_adapter(self):
+            return nullcontext()
+        def generate(self, **kwargs):
+            calls.append(kwargs)
+            return Generated()
+    monkeypatch.setitem(sys.modules, 'torch', SimpleNamespace(inference_mode=nullcontext,
+                        autocast=lambda *args, **kwargs: nullcontext(), float16='fake-fp16'))
+    monkeypatch.setitem(sys.modules, 'transformers', SimpleNamespace(LogitsProcessor=object))
+    trl, trl_data = ModuleType('trl'), ModuleType('trl.data_utils')
+    trl.__path__ = []
+    trl_data.prepare_multimodal_messages = lambda turns, images: turns
+    trl.data_utils = trl_data
+    monkeypatch.setitem(sys.modules, 'trl', trl)
+    monkeypatch.setitem(sys.modules, 'trl.data_utils', trl_data)
+    monkeypatch.setattr(Image, 'open', lambda path: nullcontext(SimpleNamespace(convert=lambda mode: object())))
+    (tmp_path / 'source.png').write_bytes(b'Explicit fake image path; never decode or render.')
+    row = {'prompt': [{'role': 'user', 'content': 'Read source.'}],
+           'messages': [{'role': 'user', 'content': [{'type': 'image'}, {'type': 'text', 'text': 'Read source.'}]}],
+           'images': ['source.png']}
+    kwargs = {'context_tokens_max': 2048} if protocol != 'v1' else {}
+    if protocol == 'v3':
+        kwargs['decoding_contract'] = evaluate.v3_decoding_contract(task)
+    expected_seconds = 30 if protocol == 'v3' else 14
+    expected_tokens = 512 if protocol == 'v3' or task == 'vision' else 256
+    for mode in ('base', 'adapter'):
+        result = evaluate.generate_one(Model(), Processor(), task, row, mode, tmp_path, 60, **kwargs)
+        assert result['status'] == 'answered' and result['output'] == ' 007.04 \r\n'
+    assert len(calls) == 2
+    assert all(call['max_time'] == expected_seconds and call['max_new_tokens'] == expected_tokens for call in calls)
+    assert all(call['do_sample'] is False and call['eos_token_id'] == 248046 for call in calls)
 
 
 def owned_fixture(tmp_path, monkeypatch, task='router'):
@@ -284,7 +342,7 @@ def test_v3_router_balances_all_eight_public_requests_without_changing_v1_or_v2(
     assert selected['coverage']['languages'] == {'en': 8, 'de': 8}
     assert selected['coverage']['distinct_source_images'] == 1  # honest shared synthetic source fixture
     assert selected['selection_deficits'] == []
-    assert evaluate.evaluation_limits(packet) == {'generation': 480, 'whole': 900}
+    assert evaluate.evaluation_limits(packet) == {'generation': 960, 'whole': 1200}
     for path in (raw, conditioned):
         assert (evaluate.digest(path / 'input-packet.json'), evaluate.digest(path / 'selected-inputs.json')) == frozen[path.name]
         assert evaluate.evaluation_limits(evaluate.read(path / 'input-packet.json')) == {'generation': 120, 'whole': 570}
@@ -352,6 +410,7 @@ def test_v3_all_32_matched_predictions_close_before_unchanged_strict_grading(tmp
     calls = []
     def generate(model, processor, task, row, mode, packet_root, seconds, **kwargs):
         assert not (out / 'scores.json').exists()
+        assert seconds == 30 and kwargs['decoding_contract']['max_new_tokens'] == 512
         calls.append((row['id'], mode))
         return {'status': 'answered', 'output': json.dumps(TARGET)}
     evaluate.predict_pairs('router', packet, out, object(), object(), generate=generate)
@@ -362,6 +421,51 @@ def test_v3_all_32_matched_predictions_close_before_unchanged_strict_grading(tmp
     assert scores['aggregate']['base']['exact_targets'] == scores['aggregate']['adapter']['exact_targets'] == 16
     assert scores['selection_deficit'] == 0 and scores['actual_groups'] == 2 and scores['qualified'] is False
     assert scores['end_to_end_accuracy'] is None and 'checkpoint selection' in scores['comparison_scope']
+
+
+@pytest.mark.parametrize('field,value', [('case_seconds', 14), ('max_new_tokens', 256), ('source_sha256', '0' * 64)])
+def test_v3_packet_refuses_self_consistent_but_changed_decoding_limits_or_source(tmp_path, monkeypatch, field, value):
+    root, manifest, _ = diagnostic_fixture(tmp_path, monkeypatch)
+    packet_root = tmp_path / 'broad'
+    evaluate.prepare_packet('router', root, manifest, packet_root, schema_conditioned=True, diagnostic_rows=16)
+    packet = evaluate.read(packet_root / 'input-packet.json')
+    contract = packet['decoding_contract']
+    assert contract['source_sha256'] == evaluate.digest(evaluate.__file__)
+    contract[field] = value
+    contract['contract_sha256'] = evaluate.prompting.sha256({key: item for key, item in contract.items() if key != 'contract_sha256'})
+    evaluate.dump(packet_root / 'input-packet.json', packet)
+    with pytest.raises(ValueError, match='decoding limits/source'):
+        evaluate.verify_packet(packet_root, 'router')
+
+
+def test_v3_genuine_failure_retains_all_pairs_and_cannot_extend_whole_deadline(tmp_path, monkeypatch):
+    root, manifest, _ = diagnostic_fixture(tmp_path, monkeypatch)
+    packet = tmp_path / 'broad'
+    evaluate.prepare_packet('router', root, manifest, packet, schema_conditioned=True, diagnostic_rows=16)
+    out = tmp_path / 'failed-pairs'
+    out.mkdir()
+    evaluate.dump(out / 'adapter-admission.json', {'synthetic_fixture_only': True})
+    alarms = []
+    def alarm(seconds):
+        alarms.append(seconds)
+        return 80 if len(alarms) == 1 else 0
+    monkeypatch.setattr(evaluate.signal, 'alarm', alarm)
+    monkeypatch.setattr(evaluate.signal, 'signal', lambda *args: None)
+    calls = []
+    def generate(*args, **kwargs):
+        calls.append(True)
+        assert kwargs['decoding_contract']['case_seconds'] == 30
+        if len(calls) == 1:
+            raise RuntimeError('Original controlled fixture failure')
+        return {'status': 'answered', 'output': json.dumps(TARGET)}
+    evaluate.predict_pairs('router', packet, out, object(), object(), generate=generate)
+    rows = [json.loads(line) for line in (out / 'predictions.jsonl').read_text().splitlines()]
+    assert len(rows) == len(calls) == 32 and sum(row['status'] == 'failed' for row in rows) == 1
+    assert all(row['max_new_tokens'] == 512 and row['case_seconds_max'] == 30 for row in rows)
+    closure = evaluate.read(out / 'evaluation-closed.json')
+    assert closure['generation_seconds_available'] == 79 and alarms[1] == 79
+    assert closure['decoding_contract'] == evaluate.read(packet / 'input-packet.json')['decoding_contract']
+    assert closure['oracle_opened'] is False
 
 
 def test_v3_remeasures_expanded_public_prompts_instead_of_copying_old_training_cap(tmp_path, monkeypatch):

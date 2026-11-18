@@ -40,6 +40,22 @@ DIAGNOSTIC_POLICY = {
                ('inventory-1-door', 'inventory_door', 'de'), ('inventory-1-toilet', 'inventory_toilet', 'de')],
 }
 DIAGNOSTIC_POLICY_SHA256 = prompting.sha256(DIAGNOSTIC_POLICY)
+V3_DECODING_PROTOCOL = 'planproof-expanded-matched-generous-decoding-v1'
+
+
+def v3_decoding_contract(task):
+    if task not in ('router', 'vision'):
+        raise ValueError('Unknown matched decoding task')
+    body = {'protocol': V3_DECODING_PROTOCOL, 'task': task, 'case_seconds': 30, 'generation_seconds': 960,
+            'helper_seconds': 1200, 'max_new_tokens': 512, 'do_sample': False, 'enable_thinking': False,
+            'source_sha256': digest(__file__)}
+    return {**body, 'contract_sha256': prompting.sha256(body)}
+
+
+def validate_v3_decoding_contract(task, contract):
+    if contract != v3_decoding_contract(task):
+        raise ValueError('V3 decoding limits/source differ from the predeclared matched contract')
+    return contract
 
 
 def diagnostic_descriptor(task, row):
@@ -115,8 +131,10 @@ def select_diagnostic_inputs(task, root, manifest_path):
 
 
 def evaluation_limits(packet):
-    return {'generation': 480, 'whole': 900} if packet['schema'] == 'planproof-adapter-eval-input-v3' else {
-        'generation': GENERATION_SECONDS, 'whole': WHOLE_SECONDS}
+    if packet['schema'] == 'planproof-adapter-eval-input-v3':
+        contract = validate_v3_decoding_contract(packet['task'], packet.get('decoding_contract'))
+        return {'generation': contract['generation_seconds'], 'whole': contract['helper_seconds']}
+    return {'generation': GENERATION_SECONDS, 'whole': WHOLE_SECONDS}
 
 
 def prepare_expanded_with_token_recon(task, data_root, manifest_path, out, processor, *, measured_training_max):
@@ -162,6 +180,7 @@ def prepare_expanded_with_token_recon(task, data_root, manifest_path, out, proce
             'conditioning_sha256': public['conditioning_sha256'], 'selection_policy_sha256': DIAGNOSTIC_POLICY_SHA256,
             'measured_training_max': measured_training_max, 'maximum_public_input_tokens': max(row['input_tokens'] for row in measured),
             'minimum_128_rounded_context_cap': cap, 'packet_sha256': digest(Path(out) / 'input-packet.json'),
+            'decoding_contract': packet['decoding_contract'],
             'selected_cases': len(measured), 'actual_groups': packet['actual_groups'], 'truncation_enabled': False,
             'models_loaded': False, 'optimizer_steps': 0, 'qualified': False}
 
@@ -255,7 +274,8 @@ def prepare_packet(task, data_root, manifest_path, out, *, schema_conditioned=Fa
     if conditioning is not None:
         packet.update(schema='planproof-adapter-eval-input-v2', conditioning=conditioning)
     if diagnostic_rows == 16:
-        packet.update(schema='planproof-adapter-eval-input-v3', diagnostic_rows=16, selection_policy_sha256=DIAGNOSTIC_POLICY_SHA256)
+        packet.update(schema='planproof-adapter-eval-input-v3', diagnostic_rows=16,
+                      selection_policy_sha256=DIAGNOSTIC_POLICY_SHA256, decoding_contract=v3_decoding_contract(task))
     dump(out / 'input-packet.json', packet)
     return packet
 
@@ -271,13 +291,15 @@ def verify_packet(root, task):
     if conditioned:
         packet_keys.add('conditioning')
     if extended:
-        packet_keys.update(('diagnostic_rows', 'selection_policy_sha256'))
+        packet_keys.update(('diagnostic_rows', 'selection_policy_sha256', 'decoding_contract'))
     if (packet.get('schema') not in ('planproof-adapter-eval-input-v1', 'planproof-adapter-eval-input-v2', 'planproof-adapter-eval-input-v3') or packet.get('task') != task
             or set(packet) != packet_keys
             or packet.get('data_manifest_sha256') != DATA_MANIFEST_SHA256 or packet.get('not_stoa') is not True
             or packet.get('gold_targets_in_packet') is not False or packet.get('requested_cases') != requested
             or digest(root / 'selected-inputs.json') != packet.get('selection_sha256')):
         raise ValueError('Answer-blind packet identity changed')
+    if extended:
+        validate_v3_decoding_contract(task, packet['decoding_contract'])
     selected = read(root / 'selected-inputs.json')
     rows = selected.get('inputs', [])
     selection_keys = {'schema', 'task', 'inputs', 'stream_sha256', 'requested_rows', 'selected_rows',
@@ -445,7 +467,12 @@ def load_model(task, model_root, adapter_root):
     return model, processor
 
 
-def generate_one(model, processor, task, row, mode, packet_root, seconds, *, context_tokens_max=None):
+def generate_one(model, processor, task, row, mode, packet_root, seconds, *, context_tokens_max=None, decoding_contract=None):
+    if decoding_contract is not None:
+        decoding = validate_v3_decoding_contract(task, decoding_contract)
+        case_seconds, max_new_tokens = decoding['case_seconds'], decoding['max_new_tokens']
+    else:
+        case_seconds, max_new_tokens = CASE_SECONDS, 256 if task == 'router' else 512
     import torch
     from transformers import LogitsProcessor
     class FiniteScores(LogitsProcessor):
@@ -474,8 +501,8 @@ def generate_one(model, processor, task, row, mode, packet_root, seconds, *, con
     native_tokens = native_generation_tokens(processor)
     context = model.disable_adapter() if mode == 'base' else nullcontext()
     with context, torch.inference_mode(), torch.autocast('cuda', dtype=torch.float16):
-        generated = model.generate(**batch, max_new_tokens=256 if task == 'router' else 512, do_sample=False,
-                                   temperature=None, top_p=None, top_k=None, max_time=min(seconds, CASE_SECONDS),
+        generated = model.generate(**batch, max_new_tokens=max_new_tokens, do_sample=False,
+                                   temperature=None, top_p=None, top_k=None, max_time=min(seconds, case_seconds),
                                    use_cache=True, logits_processor=[FiniteScores()], **native_tokens)
     tokens = generated[0, input_tokens:]
     ended = bool(tokens.numel()) and int(tokens[-1]) == native_tokens['eos_token_id']
@@ -486,6 +513,10 @@ def generate_one(model, processor, task, row, mode, packet_root, seconds, *, con
 def predict_pairs(task, packet_root, out, model, processor, *, generate=generate_one):
     packet, selection = verify_packet(packet_root, task)
     limits = evaluation_limits(packet)
+    decoding = packet.get('decoding_contract')
+    case_seconds = decoding['case_seconds'] if decoding is not None else CASE_SECONDS
+    max_new_tokens = decoding['max_new_tokens'] if decoding is not None else 256 if task == 'router' else 512
+    generation_budget = limits['generation'] if decoding is not None else limits['generation'] - 5
     out = Path(out)
     dump(out / 'selected-inputs.json', selection)
     started = time.monotonic()
@@ -493,22 +524,30 @@ def predict_pairs(task, packet_root, out, model, processor, *, generate=generate
     rows = []
     previous_handler = signal.getsignal(signal.SIGALRM)
     previous_alarm = signal.alarm(0)
+    if decoding is not None and previous_alarm:
+        # The nested generation allowance cannot extend the helper's remaining
+        # whole-job deadline when resource admission/model loading was slow.
+        generation_budget = min(generation_budget, max(1, previous_alarm - 1))
     def expired(*unused):
         raise training.ProbeExpired('Owned adapter evaluation generation deadline')
     signal.signal(signal.SIGALRM, expired)
-    signal.alarm(limits['generation'] - 5)
+    signal.alarm(generation_budget)
     try:
         for item in selection['inputs']:
             for mode in ('base', 'adapter'):
                 record = {key: item[key] for key in IDENTITY_KEYS}
                 record.update(mode=mode, status='not_run_budget', output='', enable_thinking=False, do_sample=False,
-                              max_new_tokens=256 if task == 'router' else 512)
+                              max_new_tokens=max_new_tokens)
+                if decoding is not None:
+                    record.update(case_seconds_max=case_seconds, decoding_contract_sha256=decoding['contract_sha256'])
                 before = time.monotonic()
                 try:
-                    remaining = limits['generation'] - 5 - (before - started)
+                    remaining = generation_budget - (before - started)
                     if not stopped and remaining >= 2:
                         kwargs = {'context_tokens_max': packet['conditioning']['context_tokens_max']} if 'conditioning' in packet else {}
-                        record.update(generate(model, processor, task, item, mode, packet_root, min(remaining - 1, CASE_SECONDS), **kwargs))
+                        if decoding is not None:
+                            kwargs['decoding_contract'] = decoding
+                        record.update(generate(model, processor, task, item, mode, packet_root, min(remaining - 1, case_seconds), **kwargs))
                 except training.ProbeExpired:
                     stopped = True
                     record.update(status='timed_out', error_type='ProbeExpired')
@@ -530,16 +569,23 @@ def predict_pairs(task, packet_root, out, model, processor, *, generate=generate
     for item in selection['inputs']:
         for mode in ('base', 'adapter'):
             if (item['id'], mode) not in seen:
-                rows.append({**{key: item[key] for key in IDENTITY_KEYS}, 'mode': mode, 'status': 'not_run_budget',
+                missing = {**{key: item[key] for key in IDENTITY_KEYS}, 'mode': mode, 'status': 'not_run_budget',
                              'output': '', 'elapsed_seconds': 0, 'enable_thinking': False, 'do_sample': False,
-                             'max_new_tokens': 256 if task == 'router' else 512})
+                             'max_new_tokens': max_new_tokens}
+                if decoding is not None:
+                    missing.update(case_seconds_max=case_seconds, decoding_contract_sha256=decoding['contract_sha256'])
+                rows.append(missing)
     closure = training.close_probe_predictions(out / 'predictions.jsonl', out / 'selected-inputs.json', rows)
-    dump(out / 'evaluation-closed.json', {'schema': 'planproof-adapter-eval-closure-v1',
+    evaluation_closure = {'schema': 'planproof-adapter-eval-closure-v1',
          'input_packet_sha256': digest(Path(packet_root) / 'input-packet.json'),
          'admission_sha256': digest(out / 'adapter-admission.json'),
          'prediction_closure_sha256': digest(out / 'predictions-closed.json'),
          'attempts': len(rows), 'selected_cases': packet['selected_cases'], 'all_attempts_retained': True,
-         'oracle_opened': False, 'qualified': False})
+         'oracle_opened': False, 'qualified': False}
+    if decoding is not None:
+        evaluation_closure['decoding_contract'] = decoding
+        evaluation_closure['generation_seconds_available'] = generation_budget
+    dump(out / 'evaluation-closed.json', evaluation_closure)
     return closure
 
 
@@ -554,6 +600,8 @@ def score_closed(task, data_root, manifest_path, packet_root, out):
             or closed.get('prediction_closure_sha256') != digest(out / 'predictions-closed.json')
             or read(out / 'selected-inputs.json') != selection):
         raise ValueError('Evaluation closure, input packet, or adapter admission changed')
+    if 'decoding_contract' in packet and closed.get('decoding_contract') != packet['decoding_contract']:
+        raise ValueError('Closed decoding limits differ from the predeclared V3 packet')
     predictions_closed = read(out / 'predictions-closed.json')
     if (predictions_closed.get('schema') != 'planproof-adapter-probe-closure-v1'
             or predictions_closed.get('predictions_sha256') != digest(out / 'predictions.jsonl')
@@ -595,6 +643,7 @@ def score_closed(task, data_root, manifest_path, packet_root, out):
                       comparison_scope='Same existing adapters, same fixed cases, new global-schema prompt protocol; not a training-effect comparison')
     if extended:
         scores.update(packet_protocol=packet['schema'], selection_policy_sha256=DIAGNOSTIC_POLICY_SHA256,
+                      decoding_contract=packet['decoding_contract'],
                       coverage=selection['coverage'], coverage_deficits=selection['selection_deficits'],
                       tiny_two_family_probe=True,
                       comparison_scope='Balanced public-ID component diagnostic within two source families; no independent qualification or checkpoint selection')
@@ -657,6 +706,8 @@ def main(argv=None):
                    'models_downloaded': False, 'generation_seconds_max': limits['generation'],
                    'whole_seconds_max': limits['whole'], 'models_loaded': False,
                    'budget_scope': 'Helper entry including metadata/hash admission; excludes upstream interpreter and wheel setup'}
+        if 'decoding_contract' in packet:
+            receipt['decoding_contract'] = packet['decoding_contract']
         dump(args.out / 'receipt.json', receipt)
         previous_handler = signal.getsignal(signal.SIGALRM)
         def expired(*unused):
