@@ -117,3 +117,44 @@ Each archive contains only its own split's images, annotations, questions and
 projections, plus contracts/licenses and a split-specific manifest. The `validate`
 command also supports one unpacked archive. Train only from the training archive;
 validation/test answers must not be added to training prompts or tool context.
+
+## Implemented external pilot admission
+
+`tools.free_agent_external` and `tools.free_agent_external_remote` implement the
+separate `planproof-external-pilot-v1` path. The existing owned-only trainer and
+its admissions/attempt histories stay unchanged. External source/package/final
+independent-audit hashes, public prompts, image bindings, actual complete native
+token masks and fresh global free-quota accounting are mandatory.
+
+The first completed pilot used source/task/language balanced cohorts:512router
+rows/447plans and256vision rows/256plans,50/50original CAD and ResPlan renders.
+It trained32router/20vision optimizer steps, then compared both with their
+unmodified bases on the same32validation cases each. These are partial epochs,
+not training on the full corpus. Existing synthetic adapters were not overwritten.
+
+Entry points below run ONLY inside approved private Kaggle workers with the
+pinned model/wheel/corpus mounts and immutable source/controller bindings recorded
+in the project brain. They are not laptop commands or authorization to rerun a
+historical quota ledger:
+
+```sh
+python -m tools.free_agent_external_remote prepare --out /kaggle/working/external-pilot-admission
+python -m tools.free_agent_external_remote train --task router \
+  --out /kaggle/working/external-router-results \
+  --allocation-registry /kaggle/working/fresh-reviewed-allocation.json \
+  --admission-sha256 <exact-passing-router-CPU-receipt-sha256>
+python -m tools.free_agent_external_remote score --task router \
+  --prediction-root /kaggle/input/<closed-router-output>/external-router-results \
+  --out /kaggle/working/router-score
+```
+
+CPU preparation delivers only public validation questions/images to GPU jobs.
+Targets open in the later CPU scorer after both prediction files close. Internal
+test is not consumed. All fixed cases, including failures/truncations, remain in
+the denominator; scalar/tool field diagnostics never replace full target scores.
+
+The recorded pilot learned output structure and many tool calls but remains
+unqualified: router full canonical program0/32, vision full target9/32 and object
+recall1/19atIoU0.5. Known public scope/taxonomy metadata needs a stronger contract;
+visual grounding and independent human correctness/registration review remain open.
+No production promotion or further training follows automatically from export.
