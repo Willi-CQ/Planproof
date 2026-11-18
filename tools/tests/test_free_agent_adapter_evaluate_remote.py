@@ -176,6 +176,7 @@ def capsule_fixture(tmp_path, monkeypatch):
     adapter = tmp_path / 'adapter'
     adapter.mkdir()
     (adapter / 'adapter_model.safetensors').write_bytes(b'FAKE adapter bytes; never load this fixture.')
+    (adapter / 'training_args.bin').write_bytes(b'OPAQUE Trainer metadata fixture; intentionally not a loadable pickle.')
     evaluate.dump(adapter / 'adapter_config.json', {'peft_type': 'LORA', 'task_type': 'CAUSAL_LM', 'r': 8,
                  'lora_alpha': 16, 'bias': 'none', 'lora_dropout': 0.05,
                  'target_modules': ['q_proj', 'k_proj', 'v_proj', 'o_proj']})
@@ -396,6 +397,22 @@ def test_capsule_admission_preserves_partial_training_status_and_never_invents_r
     assert result['optimizer_steps'] == 2 and result['adapter_weights_changed'] is True
     assert result['training_status'] == 'partial_time_budget'
     assert result['optimizer_state_resume_exercised'] is False and result['qualified'] is False
+
+
+@pytest.mark.parametrize('relative', ['other.bin', 'nested/training_args.bin', 'state.pt', 'state.pkl', 'remote.py'])
+def test_capsule_only_allows_exact_opaque_trainer_metadata_not_other_pickle_or_code(tmp_path, monkeypatch, relative):
+    adapter, receipt_path, model, lock = capsule_fixture(tmp_path, monkeypatch)
+    path = adapter / relative
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(b'Forbidden fixture bytes; do not execute or deserialize.')
+    capsule = evaluate.read(adapter / 'adapter-capsule.json')
+    capsule['files'][relative] = evaluate.digest(path)
+    evaluate.dump(adapter / 'adapter-capsule.json', capsule)
+    receipt = evaluate.read(receipt_path)
+    receipt['adapter_export_sha256'] = evaluate.training.identity(capsule['files'])
+    evaluate.dump(receipt_path, receipt)
+    with pytest.raises(ValueError, match='executable type'):
+        evaluate.verify_capsule('router', adapter, receipt_path, model, lock)
 
 
 @pytest.mark.parametrize('mutation', ['weights', 'zero_steps', 'unchanged', 'no_reload', 'no_finite_step', 'environment', 'undeclared'])

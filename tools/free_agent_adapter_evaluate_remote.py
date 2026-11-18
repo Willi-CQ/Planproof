@@ -347,7 +347,10 @@ def verify_capsule(task, adapter_root, training_receipt, model_root, environment
             or not {'adapter_model.safetensors', 'adapter_config.json'} <= set(files)):
         raise ValueError('Adapter base, corpus, or safetensors capsule identity is invalid')
     for relative, sha in files.items():
-        if relative.endswith(('.bin', '.py', '.pt', '.pkl')) or digest(environment.safe_file(adapter_root, relative)) != sha:
+        # Trainer exports this exact metadata filename. Hash it as opaque bytes;
+        # never deserialize it. PEFT weights must still be safetensors above.
+        forbidden = relative.endswith(('.bin', '.py', '.pt', '.pkl')) and relative != 'training_args.bin'
+        if forbidden or digest(environment.safe_file(adapter_root, relative)) != sha:
             raise ValueError('Adapter file bytes or executable type changed')
     present = {path.relative_to(adapter_root).as_posix() for path in adapter_root.rglob('*') if path.is_file()}
     if present != set(files) | {'adapter-capsule.json'} or sum(path.stat().st_size for path in adapter_root.rglob('*') if path.is_file()) > 1024**3:
