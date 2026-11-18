@@ -135,7 +135,9 @@ def text_copy_agent(monkeypatch, *, question=None):
         question=question or 'Read the text in region [100,200,500,600] (normalized 0..1000).',
         unit='text', allow_open_model=True,
     )
-    _, images = value.crop([100, 200, 500, 600])
+    # DrawingAgent.crop receives canonical page pixels; tool execute performs
+    # normalized-to-pixel conversion before calling it (page is200x100 here).
+    _, images = value.crop([20, 20, 100, 60])
     return value, images[0].image_id
 
 
@@ -261,7 +263,7 @@ def test_text_evidence_recomputes_sent_image_scale_and_ignores_provider_canonica
     value, _ = text_copy_agent(monkeypatch)
     value.image_config['max_edge'] = 20
     value.crop_cache.clear()
-    _, images = value.crop([100, 200, 500, 600])
+    _, images = value.crop([20, 20, 100, 60])
     image_id = images[0].image_id
     assert images[0].metadata['sent_to_source_render'] == [4, 4]
     observation = text_observation(value, image_id, box=[2, 2, 8, 4])
@@ -292,7 +294,7 @@ def test_text_evidence_competing_literals_and_partial_scope_fail_closed(monkeypa
         value.finish(text_copy_submission(identity))
     value, image_id = text_copy_agent(monkeypatch)
     identity = text_observation(value, image_id)['text_evidence'][0]['text_evidence_id']
-    _, outside = value.crop([0, 0, 200, 400])
+    _, outside = value.crop([0, 0, 40, 40])
     outside_result = text_observation(value, outside[0].image_id, text='outside', box=[0, 0, 10, 10])
     outside_id = outside_result['text_evidence'][0]['text_evidence_id']
     with pytest.raises(TextEvidenceRequired):
