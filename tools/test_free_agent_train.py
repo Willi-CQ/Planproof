@@ -607,8 +607,8 @@ def schemafull_ledger_fixture(tmp_path, monkeypatch):
 def test_schemafull_single_job_retains_six_rows_and_peer_reservations_once(tmp_path, monkeypatch):
     path, retry, prior_bytes = schemafull_ledger_fixture(tmp_path, monkeypatch)
     cfg = train.config("router")
-    assert cfg["development_device_seconds_max"] == 43200 and cfg["soft_training_seconds"] == 2700
-    assert cfg["job_wall_seconds"] == 2940 and cfg["allocation_wall_seconds"] == 3300
+    assert cfg["development_device_seconds_max"] == 43200 and cfg["soft_training_seconds"] == 2640
+    assert cfg["job_wall_seconds"] == 2880 and cfg["allocation_wall_seconds"] == 3300
     assert cfg["max_steps"] == 120 and train.config("vision")["max_steps"] == 60
     assert cfg["max_tokens"] == 1152 and train.config("vision")["max_tokens"] == 1408
     assert cfg["context_cap_evidence"]["maximum_observed_tokens"] == 1121

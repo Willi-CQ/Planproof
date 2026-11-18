@@ -48,7 +48,7 @@ def profile_limits(profile='default'):
         return {'setup': 300, 'child': 720, 'soft': 1770, 'hard': 1800,
                 'reservation': 1800, 'training': 3600, 'historical': 12000}
     if profile == 'schemafull':
-        return {'setup': 240, 'child': 3000, 'soft': 3270, 'hard': 3300,
+        return {'setup': 300, 'child': 2940, 'soft': 3270, 'hard': 3300,
                 'reservation': 6600, 'training': 6600, 'historical': 15600}
     raise ValueError('Unknown training execution profile')
 

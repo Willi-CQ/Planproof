@@ -63,6 +63,10 @@ def test_schemafull_reserves_one_job_peer_and_evaluation_without_double_charging
     limits = remote.profile_limits('schemafull')
     assert limits['setup'] + limits['child'] + remote.FINALIZE_SECONDS == limits['soft']
     assert limits['hard'] == 3300 and limits['reservation'] == 6600
+    # Actual prior matched-GPU setup took246.47s: include it inside the same
+    # allocation instead of failing before any optimizer work or hiding warmup.
+    assert 246.47 < limits['setup'] == 300
+    assert remote.stage_timeout(limits['setup'], profile='schemafull') == 2940
     with pytest.raises(ValueError):
         remote.quota_attestation(datetime.now(timezone.utc).isoformat(), 30000, profile='schemafull', other_open_seconds=10200)
     with pytest.raises(ValueError):
@@ -98,7 +102,7 @@ def test_schemafull_single_task_wrapper_uses_real_driver_reservation_and_preserv
         if '--task' in args:
             task = args[args.index('--task') + 1]
             launched.append(task)
-            assert task == 'router' and kwargs['timeout'] <= 3000
+            assert task == 'router' and kwargs['timeout'] <= 2940
             ledger = Path(args[args.index('--quota-ledger') + 1])
             attempt = train.reserve_attempt(ledger, task, '8' * 64, 2)
             train.finish_attempt(ledger, attempt['id'], 'completed', 100, {'global_step': 2})
