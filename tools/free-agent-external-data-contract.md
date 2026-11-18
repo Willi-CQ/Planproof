@@ -24,7 +24,7 @@ limits, licenses and its own free compute allocation explicitly.
   render/frame metadata for answer recomputation. Audit data is not a model input.
 - `images/{split}/`: source-bound PNGs. FloorPlanCAD annotation-overlay images
   are excluded; ResPlan views are our explicitly labeled renders of publisher
-  geometry, not original drawing photographs or scans.
+  geometry with a visible semantic-color legend, not original photographs or scans.
 - `contracts.json`, `manifest.json`, `statistics.json`, `quarantine.json`,
   `validation-receipt.json`, `licenses/`: version, hashes, counts, actual exclusions,
   source terms and complete automated admission. Human review remains false.
@@ -52,6 +52,10 @@ analytic primitive bounds and stroke widths determine instance boxes. Dense
 localization outputs are limited to12instances to avoid enormous completions;
 whole-image counts can still include more instances without a box for each.
 
+ResPlan semantic classes have distinct fills and a visible source legend, including
+front doors versus other doors. Room categories remain observable even where an
+individual text label cannot fit; these renders teach reading our annotations,
+not recognition from unlabelled real-estate scans.
 ResPlan OCR supervision is our visibly added room label text. Labels that would
 obscure another label, door or window are not painted or used. Relative area uses
 the same uniformly rendered polygon geometry. Actual normalized coordinates are

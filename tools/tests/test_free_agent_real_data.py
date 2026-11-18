@@ -61,7 +61,21 @@ def test_render_holes_and_added_text_metadata():
     assert 'label_bbox' in rooms[0]
     # Added OCR box is the actual text extent, not the whole room boundary.
     assert rooms[0]['label_bbox']!=rooms[0]['bbox']
-    assert image.getpixel((320,320))==(255,255,255)
+    x0,y0,_,_=frame['source_bounds']
+    hole=(round(frame['offset'][0]+(50-x0)*frame['scale']),round(frame['offset'][1]+(50-y0)*frame['scale']))
+    assert image.getpixel(hole)==(255,255,255)
+
+
+def test_unlabeled_room_types_and_front_doors_have_visible_semantic_key():
+    from PIL import ImageColor
+    plan={'bedroom':box(0,0,50,50),'kitchen':box(55,0,100,50),'front_door':box(0,55,5,65)}
+    image,_,frame=data.render_resplan(plan)
+    assert frame['semantic_legend_visible'] is True
+    assert len(set(frame['semantic_palette'].values()))==len(frame['semantic_palette'])
+    assert frame['semantic_palette']['front_door']!=frame['semantic_palette']['door']
+    x0,y0,_,_=frame['source_bounds']
+    point=(round(frame['offset'][0]+(5-x0)*frame['scale']),round(frame['offset'][1]+(5-y0)*frame['scale']))
+    assert image.getpixel(point)==ImageColor.getrgb(frame['semantic_palette']['bedroom'])
 
 
 def test_nullable_publisher_layers_are_preserved_without_crashing():

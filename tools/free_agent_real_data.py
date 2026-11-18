@@ -30,6 +30,9 @@ RESPLAN_BASE = f'https://raw.githubusercontent.com/m-agour/ResPlan/{RESPLAN_REVI
 CAD_URL = 'https://drive.usercontent.google.com/download?id=1HcyKt6qWeXog-tRfvEjdO3O3TN91PXGL&export=download&confirm=t'
 SPLITS = ('train', 'validation', 'test')
 ROOMS = ('living', 'bedroom', 'bathroom', 'kitchen', 'balcony', 'storage', 'stair', 'parking', 'garden', 'pool')
+RENDER_PALETTE = dict(zip((*ROOMS,'wall','door','window','front_door'),(
+    '#e6d3b1','#88b4e3','#90c9bd','#c5a0d8','#d9b567','#c5d57c','#f39d82',
+    '#b3a899','#acd7a4','#75cbdc','#303030','#b65143','#1263a7','#8d4e95')))
 CAD_ARCHIVE_SHA256 = '02502270b69bab90b67c1a3c45e89afd31733cafe61a6389054a5d9d3122b8ef'
 CAD_TAXONOMY_URL = 'https://raw.githubusercontent.com/VITA-Group/CADTransformer/4cf93756642244e4cea35d99912b2d09b20f7387/config/anno_config.py'
 CAD_CLASSES = dict(enumerate(('single_door','double_door','sliding_door','folding_door',
@@ -169,8 +172,9 @@ def render_resplan(plan, size=640):
         raise ValueError('Missing or invalid publisher geometry')
     bounds = unary_union(all_polys).bounds
     x0, y0, x1, y1 = bounds
-    scale = (size - 64) / max(x1 - x0, y1 - y0)
-    ox, oy = (size - (x1 - x0) * scale) / 2, (size - (y1 - y0) * scale) / 2
+    scale = (size - 192) / max(x1 - x0, y1 - y0)
+    ox = (size - (x1 - x0) * scale) / 2
+    oy = 144 + ((size - 192) - (y1 - y0) * scale) / 2
     def point(x, y):
         return (ox + (x - x0) * scale, oy + (y - y0) * scale)
     def box_of(g):
@@ -180,11 +184,10 @@ def render_resplan(plan, size=640):
     draw = ImageDraw.Draw(image)
     font = ImageFont.load_default(size=12)
     objects, labels = [], []
-    color = {'door': '#8a3517', 'front_door': '#8a3517', 'window': '#155b8a', 'wall': '#303030'}
     for category in (*ROOMS, 'wall', 'window', 'door', 'front_door'):
         for index, geom in enumerate(present[category]):
             polygon = [point(x, y) for x, y in geom.exterior.coords]
-            draw.polygon(polygon, fill=color.get(category, '#f4f4f4'), outline='#777777')
+            draw.polygon(polygon, fill=RENDER_PALETTE[category], outline='#777777')
             for ring in geom.interiors:
                 draw.polygon([point(x, y) for x, y in ring.coords], fill='white')
             if category != 'wall':
@@ -202,7 +205,7 @@ def render_resplan(plan, size=640):
     painted = []
     for obj, center, text in labels:
         width = draw.textbbox((0, 0), text, font=font)[2]
-        pos = (max(2, min(size - width - 2, center[0] - width / 2)), max(24, min(size - 16, center[1] - 6)))
+        pos = (max(2, min(size - width - 2, center[0] - width / 2)), max(144, min(size - 16, center[1] - 6)))
         bounds_px = list(draw.textbbox(pos, text, font=font))
         region = norm_box(bounds_px, size, size)
         def overlaps(a,b):
@@ -214,9 +217,15 @@ def render_resplan(plan, size=640):
         obj['label'] = text
         obj['label_bbox'] = region
         painted.append(region)
-    draw.text((8, 5), 'Rendered publisher geometry; added room labels; scale unavailable', fill='black', font=font)
+    legend_font=ImageFont.load_default(size=10)
+    draw.text((8,5),'Publisher geometry render; added semantic legend and room labels; scale unavailable',fill='black',font=legend_font)
+    for index,(category,fill) in enumerate(RENDER_PALETTE.items()):
+        lx,ly=8+(index%7)*89,30+(index//7)*23
+        draw.rectangle([lx,ly,lx+10,ly+10],fill=fill,outline='black')
+        draw.text((lx+13,ly),category,fill='black',font=legend_font)
     return image, objects, {'kind': 'uniform_affine_y_down', 'source_bounds': list(bounds),
-                            'scale': scale, 'offset': [ox, oy], 'size': [size, size], 'metric_scale_available': False}
+                            'scale': scale, 'offset': [ox, oy], 'size': [size, size], 'metric_scale_available': False,
+                            'semantic_palette':RENDER_PALETTE,'semantic_legend_visible':True}
 
 
 def semantic_fingerprint(plan, resolution=64):
@@ -540,7 +549,7 @@ def build_resplan(archive, root, writer, exclusions):
             'coordinates_are_not_assumed_metric':True})
         proof={'dataset':'ResPlan','dataset_revision':RESPLAN_REVISION,'archive_sha256':RESPLAN_ZIP_SHA256,
                'source_url':RESPLAN_BASE+'ResPlan.zip','license':'CC-BY-4.0',
-               'source_kind':'rendered_publisher_geometry_with_added_labels','coverage':'rendered_publisher_geometry',
+               'source_kind':'rendered_publisher_geometry_with_added_labels_and_semantic_legend','coverage':'rendered_publisher_geometry',
                'annotation_path':spec_path,'annotation_sha256':digest(Path(root)/spec_path),
                'publisher_split':split,'metric_scale_available':False,'stoa_material_used':False}
         writer.add(split,item['group_id'],source_id,relative,objects,proof,True,int(plan['id']))
@@ -838,7 +847,7 @@ def write_preview(root, samples, counts):
         encoded=base64.b64encode((root/image).read_bytes()).decode()
         entries=''.join('<details><summary>'+html.escape(row['question'])+'</summary><pre>'+html.escape(json.dumps(row['target'],indent=2,ensure_ascii=False))+'</pre></details>' for row in rows)
         cards.append('<article><h2>'+html.escape(dataset+' / '+rows[0]['source_id'])+'</h2><p>'+html.escape(rows[0]['provenance']['source_kind'])+'</p><img alt="Training source image" src="data:image/png;base64,'+encoded+'">'+entries+'</article>')
-    text='<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'"><title>PlanProof external training questions</title><style>body{font:16px system-ui;background:#f4f5f7;color:#182230;max-width:1200px;margin:30px auto;padding:20px}article{background:white;border-radius:14px;padding:20px;margin:24px 0}img{max-width:100%;max-height:650px}pre{white-space:pre-wrap;font-size:13px}details{margin:12px 0}table{border-collapse:collapse}td,th{padding:8px 20px;border:1px solid #bbb}</style><h1>PlanProof external training questions</h1><p>Actual prepared data, not model predictions. ResPlan images are our renders of real publisher geometry with added labels. FloorPlanCAD images are publisher training rasters. Targets derive from publisher annotations and have not received independent human review. No qualification or accuracy claim.</p><p>Question counts refer to QA records; vision and router exports are projections, not additional independent questions. Repeated router prompts are removed.</p><table><tr><th>Stream/split</th><th>Rows</th></tr>'+''.join('<tr><td>'+html.escape(k)+'</td><td>'+str(v)+'</td></tr>' for k,v in sorted(counts.items()))+'</table>'+''.join(cards)+'</html>'
+    text='<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'"><title>PlanProof external training questions</title><style>body{font:16px system-ui;background:#f4f5f7;color:#182230;max-width:1200px;margin:30px auto;padding:20px}article{background:white;border-radius:14px;padding:20px;margin:24px 0}img{max-width:100%;max-height:650px}pre{white-space:pre-wrap;font-size:13px}details{margin:12px 0}table{border-collapse:collapse}td,th{padding:8px 20px;border:1px solid #bbb}</style><h1>PlanProof external training questions</h1><p>Actual prepared data, not model predictions. ResPlan images are our renders of real publisher geometry with added room labels and a visible semantic-color legend. They teach reading rendered annotations, not recognition from original unlabelled scans. FloorPlanCAD images are publisher training rasters. Targets derive from publisher annotations and have not received independent human review. No qualification or accuracy claim.</p><p>Question counts refer to QA records; vision and router exports are projections, not additional independent questions. Repeated router prompts are removed.</p><table><tr><th>Stream/split</th><th>Rows</th></tr>'+''.join('<tr><td>'+html.escape(k)+'</td><td>'+str(v)+'</td></tr>' for k,v in sorted(counts.items()))+'</table>'+''.join(cards)+'</html>'
     (root/'preview.html').write_text(text,encoding='utf-8')
 
 
