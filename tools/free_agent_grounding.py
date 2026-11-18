@@ -223,6 +223,18 @@ def canonical_answer(proposal, context):
                     'value': 'model_unchanged', 'objects': 'model_unchanged'}
 
 
+def source_answer(proposal, context, view):
+    """Assemble framing and transform model geometry through the executed crop."""
+    if (view['source_id'] != context['source_id']
+            or view['source_image_sha256'] != context['source_image_sha256']):
+        raise ValueError('Answer view is not bound to this original source')
+    answer, provenance = canonical_answer(proposal, context)
+    answer['objects'] = [{**obj, 'bbox': map_box(obj['bbox'], view)} for obj in answer.get('objects', [])]
+    provenance.update(objects='model_geometry_mapped_through_executed_crop',
+                      source_id=view['source_id'], source_image_sha256=view['source_image_sha256'])
+    return answer, provenance
+
+
 def pixel_bounds(normalized, size):
     normalized = box(normalized)
     width, height = size

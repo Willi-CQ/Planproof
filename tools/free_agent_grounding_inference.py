@@ -293,6 +293,8 @@ def gpu_compare(out, expected_cpu, whole_deadline):
         start = time.monotonic()
         result = generate(model, processor, batch, device, min(14, allowance))
         result.update(seconds=time.monotonic()-start, prefix_signature=signature)
+        if torch.cuda.memory_reserved(device) > 13*1024**3 or torch.cuda.mem_get_info(device)[0] < 2*1024**3:
+            raise RuntimeError('Per-card generation memory margin exceeded')
         if result['seconds'] > allowance:
             result['status'] = 'time_limit'
         return result
@@ -323,6 +325,7 @@ def gpu_compare(out, expected_cpu, whole_deadline):
                     with Image.open(io.BytesIO(raw)) as image:
                         response = call('vision', view['view_id'], item['messages'], image.convert('RGB'), 0, min(14, remaining))
                     response['view'] = view
+                    response['generation_status'] = response['status']
                     try:
                         if response['status'] != 'answered':
                             raise ValueError('Required view did not complete')
@@ -344,8 +347,11 @@ def gpu_compare(out, expected_cpu, whole_deadline):
                 else:
                     response = result['views'][0]
                     if response['status'] == 'answered':
-                        answer, provenance = g.canonical_answer(response['parsed'], row['context'])
-                        result.update(status='candidate', answer=answer, field_provenance=provenance)
+                        try:
+                            answer, provenance = g.source_answer(response['parsed'], row['context'], response['view'])
+                            result.update(status='candidate', answer=answer, field_provenance=provenance)
+                        except (ValueError, KeyError, TypeError) as exc:
+                            result.update(status='invalid', reason=str(exc))
                     else:
                         result['status'] = response['status']
                 result['full_agent_route_admitted'] = record['router']['status'] == 'answered' and record['compiled']['status'] in ('compiled', 'capability_unavailable')

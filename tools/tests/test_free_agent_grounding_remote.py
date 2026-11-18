@@ -108,3 +108,19 @@ def test_format_only_or_zero_shortcuts_cannot_pass_training_gate():
     assert not result['passed']
     assert not result['checks']['classification_net_gain']
     assert not result['checks']['free_grounding_tp_gain']
+
+
+def test_classifier_output_geometry_is_mapped_to_original_without_repairing_label():
+    sample = row('FloorPlanCAD', 'classify', 'en', 1)
+    context = remote.context_for(sample, 'a'*64, [1000, 800])
+    view = {'source_id': sample['source_id'], 'source_image_sha256': 'a'*64,
+            'source_bbox': [100, 200, 500, 800]}
+    raw = {'kind': 'classify', 'category': 'bed', 'value': 'bed',
+           'objects': [{'category': 'bed', 'bbox': [100, 100, 300, 400]}]}
+    answer, provenance = g.source_answer(raw, context, view)
+    assert answer['objects'][0]['bbox'] == [140, 260, 220, 440]
+    assert answer['category'] == answer['value'] == 'bed'
+    assert raw['objects'][0]['bbox'] == [100, 100, 300, 400]
+    assert provenance['source_id'] == sample['source_id']
+    with pytest.raises(ValueError, match='not bound'):
+        g.source_answer(raw, context, {**view, 'source_image_sha256': 'b'*64})

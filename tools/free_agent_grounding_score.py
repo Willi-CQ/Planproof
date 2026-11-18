@@ -96,6 +96,8 @@ def progress_gate(full, crop, pairs):
 def score(out):
     env.remote_guard()
     root, _ = verify_prepared()
+    if read(root / 'progress-gate.json') != GATE:
+        raise ValueError('Predeclared progress gate changed')
     predictions_root = mounted('grounding-v2-comparison')
     closed = read(predictions_root / 'receipt.json')
     if closed['status'] != 'closed' or env.digest(predictions_root / 'predictions.jsonl') != closed['predictions_sha256']:
@@ -106,10 +108,36 @@ def score(out):
     selected = select_packet(rows, groups['excluded_old'], 'A')
     packet = read(root / 'packet-A/inputs.json')
     predictions = list(data.read_rows(predictions_root / 'predictions.jsonl'))
+    prefixes = read(mounted('grounding-v2-admission/prefixes.json'))
     if [r['id'] for r in selected] != [r['id'] for r in packet['inputs']] or [r['id'] for r in selected] != [r['id'] for r in predictions]:
         raise ValueError('Frozen selection/order/denominator differs')
     pairs, routing = [], []
     for row, public, prediction in zip(selected, packet['inputs'], predictions):
+        # Independently reject any closed candidate whose actual recorded native
+        # inputs, executed crops, raw JSON or assembled answer changed.
+        router = prediction['router']
+        if router['status'] == 'answered':
+            if router['prefix_signature'] != prefixes['router'][row['id']]:
+                raise ValueError('Closed router prefix differs')
+            if prediction['compiled'] != g.compile_program(router['output'], public['context']):
+                raise ValueError('Compiled result differs from the unchanged model proposal')
+        for arm in ('full', 'crop'):
+            candidate = prediction['arms'][arm]
+            if candidate['status'] != 'candidate':
+                continue
+            if len(candidate['views']) != len(public['arms'][arm]) or candidate['seconds'] > 45:
+                raise ValueError('Candidate lost a required view or exceeded its case envelope')
+            for response, declared in zip(candidate['views'], public['arms'][arm]):
+                if (response['view'] != declared['view'] or response['status'] != 'answered'
+                        or response['prefix_signature'] != prefixes['vision'][declared['view']['view_id']]
+                        or response['parsed'] != training.finite_json(response['output'])):
+                    raise ValueError('Closed raw/view/source/prefix binding differs')
+            if row['task'] == 'classify':
+                actual = candidate['views'][0]
+                if candidate['answer'] != g.source_answer(actual['parsed'], public['context'], actual['view'])[0]:
+                    raise ValueError('Class answer changed after the raw model proposal')
+            elif candidate['inventory'] != g.merge_inventory(candidate['views'], category_name=g.parse_request(public['context'])['category']):
+                raise ValueError('Source-bound inventory differs from executed view proposals')
         annotation = read(env.safe_file(validation, row['provenance']['annotation_path']))
         expected_hash = annotation.get('source_png_sha256', row['provenance']['source_image_sha256'])
         if public['context']['source_image_sha256'] != expected_hash:
