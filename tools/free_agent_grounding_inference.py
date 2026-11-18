@@ -80,6 +80,72 @@ def batch_signature(batch):
     return {'tensors': hashes, 'input_tokens': int(batch['input_ids'].shape[-1])}
 
 
+def independent_bank_audit(root):
+    """Recompute labels and actual crop pixels without the crop/mapping helpers."""
+    from PIL import Image
+    from tools.free_agent_grounding_remote import extract_originals, unpack
+    train = unpack('train')
+    records = list(data.read_rows(root / 'bank/all.jsonl'))
+    wanted = {r['source_id'] for r in records}
+    sources = {}
+    for row in data.read_rows(train / 'qa/train.jsonl'):
+        if row['source_id'] in wanted:
+            sources.setdefault(row['source_id'], row)
+    originals = extract_originals(wanted)
+    checked, annotations = set(), {}
+    for row in records:
+        source = sources[row['source_id']]
+        annotation = annotations.setdefault(row['source_id'], read(env.safe_file(train, source['provenance']['annotation_path'])))
+        view = row['view']
+        source_path = (originals / (row['source_id'].split(':')[1]+'.png') if row['dataset'] == 'FloorPlanCAD'
+                       else env.safe_file(train, source['images'][0]))
+        expected_hash = annotation.get('source_png_sha256', source['provenance']['source_image_sha256'])
+        if view['source_image_sha256'] != expected_hash:
+            raise ValueError('Training crop source hash differs from original annotation source')
+        if row['images'][0] not in checked:
+            if env.digest(source_path) != expected_hash or env.digest(root / row['images'][0]) != view['raster_sha256']:
+                raise ValueError('Training source/crop bytes changed')
+            with Image.open(source_path) as original, Image.open(root / row['images'][0]) as crop:
+                pixels = original.convert('RGB').crop(view['pixel_bbox'])
+                if pixels.size != crop.size or pixels.tobytes() != crop.convert('RGB').tobytes():
+                    raise ValueError('Training crop pixels differ from independently sliced original')
+                w, h = original.size
+                if list(original.size) != view['source_image_size']:
+                    raise ValueError('Original source size differs')
+            expected_bounds = [view['pixel_bbox'][i]*1000/(w if i % 2 == 0 else h) for i in range(4)]
+            if max(abs(x-y) for x, y in zip(expected_bounds, view['source_bbox'])) > 1e-6:
+                raise ValueError('Crop source registration differs')
+            checked.add(row['images'][0])
+        a, b, c, d = view['source_bbox']
+        target = row['target']
+        candidates = []
+        partial = False
+        for obj in annotation['objects']:
+            x0, y0, x1, y1 = obj['bbox']
+            if obj['category'] != target['category']:
+                continue
+            intersects = min(c, x1) > max(a, x0) and min(d, y1) > max(b, y0)
+            contains = x0 >= a-.01 and y0 >= b-.01 and x1 <= c+.01 and y1 <= d+.01
+            if intersects and not contains:
+                partial = True
+            if contains:
+                candidates.append({'category': obj['category'], 'bbox': [(x0-a)*1000/(c-a), (y0-b)*1000/(d-b),
+                                                                       (x1-a)*1000/(c-a), (y1-b)*1000/(d-b)]})
+        def same(obj, other):
+            return obj['category'] == other['category'] and max(abs(x-y) for x, y in zip(obj['bbox'], other['bbox'])) < .02
+        if target['kind'] == 'classify':
+            if len(target['objects']) != 1 or not any(same(target['objects'][0], obj) for obj in candidates):
+                raise ValueError('Classifier target differs from source class/geometry')
+        elif target['kind'] == 'locate':
+            if partial or len(candidates) != len(target['objects']) or any(not any(same(obj, other) for other in candidates) for obj in target['objects']):
+                raise ValueError('Crop inventory differs or hides a partial requested-class object')
+        else:
+            raise ValueError('Undeclared crop curriculum task')
+    return {'examples_recomputed': len(records), 'unique_pixel_crops_checked': len(checked),
+            'source_plans': len(sources), 'all_source_hashes_and_registration_checked': True,
+            'human_reviewed': False, 'independent_human_truth_claim': False}
+
+
 def cpu_admit(out, expected):
     env.remote_guard()
     import torch
@@ -92,6 +158,7 @@ def cpu_admit(out, expected):
     try:
         root, _ = verify_prepared()
         receipt['prepared_receipt_sha256'] = env.digest(root / 'receipt.json')
+        receipt['independent_bank_audit'] = independent_bank_audit(root)
         receipt['adapters'] = verify_adapters(expected)
         wheels = mounted('free-agent-results/training-wheels')
         env.verify_environment(wheels / 'environment-lock.json')
@@ -172,6 +239,10 @@ def gpu_compare(out, expected_cpu, whole_deadline):
         raise ValueError('Exact CPU model/prefix admission required')
     if env.digest(root / 'receipt.json') != admission['prepared_receipt_sha256'] or env.digest(cpu / 'prefixes.json') != admission['prefixes_sha256']:
         raise ValueError('Admitted preparation/prefixes changed')
+    verify_adapters(admission['adapters'])
+    env.verify_environment(mounted('free-agent-results/training-wheels/environment-lock.json'))
+    for task in data.TASKS:
+        env.verify_model(task, mounted('free-agent-models/' + task))
     if torch.cuda.device_count() != 2 or any(torch.cuda.get_device_capability(i) != (7, 5) for i in range(2)):
         raise ValueError('Two separately bounded T4 devices required')
     training.offline_boundary()
