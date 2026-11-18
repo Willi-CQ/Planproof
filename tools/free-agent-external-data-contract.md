@@ -82,6 +82,10 @@ split. The official test archive and the convenient test-only HF mirror are neve
 fitted. Internal test is a development holdout, not the sealed final benchmark.
 
 Existing public Stoa source-group/file/decoded-image exclusions are checked.
+Decoded exclusions use the benchmark's exact size-tuple-plus-RGB convention,
+plus recorded historical conventions; CAD originals are checked before resizing.
+The first published corpus's additional independent admission also checks every
+delivered image and bound native CAD PNG, without regenerating any question gold.
 CubiCasa is entirely held back until its source overlap admission is complete.
 Unobserved underlying-building overlap across unrelated public sources remains
 unknown; source names and new render hashes alone cannot establish independence.

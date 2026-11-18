@@ -536,7 +536,6 @@ def build_resplan(archive, root, writer, exclusions):
         image.save(buffer,format='PNG',optimize=False)
         raw=buffer.getvalue()
         file_sha=digest(raw)
-        decoded_sha=benchmark_decoded_hash(image)
         if file_sha in exclusions['source_sha256'] or decoded_fingerprints(image) & exclusions['decoded_sha256']:
             quarantine.append({'source_id':source_id,'reason':'evaluation_image_hash'})
             continue
