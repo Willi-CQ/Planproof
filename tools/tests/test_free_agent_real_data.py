@@ -1,0 +1,154 @@
+"""Remote CPU fixtures for external data scope, geometry, labels and admission."""
+import io
+import pickle
+
+import pytest
+from jsonschema import Draft202012Validator, ValidationError
+from shapely.geometry import MultiPolygon, Polygon, box
+
+from tools import free_agent_real_data as data
+
+
+def svg(body):
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'+body+'</svg>').encode()
+
+
+def test_instances_are_not_primitive_counts():
+    raw=svg('<path semantic-id="7" instance-id="42" stroke-width="0" d="M10 10 L20 10 L20 20"/>'
+            '<path semantic-id="7" instance-id="42" stroke-width="0" d="M10 10 L10 20 L20 20"/>'
+            '<path semantic-id="33" instance-id="-1" d="M0 0 L100 0"/>')
+    objects,frame=data.cad_objects(raw,(1200,1200))
+    assert len(objects)==1
+    assert objects[0]['category']=='window'
+    assert objects[0]['bbox']==[100,100,200,200]
+    assert frame['viewBox']==[0,0,100,100]
+
+
+def test_inherited_transform_and_nonsquare_frame():
+    raw=('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">'
+         '<g transform="translate(20,10)"><path semantic-id="1" instance-id="3" '
+         'stroke-width="0" d="M0 0 L20 0 L20 20 L0 20 Z"/></g></svg>').encode()
+    objects,_=data.cad_objects(raw,(1000,500))
+    assert objects[0]['bbox']==[100,100,200,300]
+
+
+@pytest.mark.parametrize('body',[
+    '<path semantic-id="7" instance-id="-1" d="M1 1 L4 4"/>',
+    '<path semantic-id="99" instance-id="1" d="M1 1 L4 4"/>',
+    '<image href="https://example.com/leak.png"/>',
+    '<script>alert(1)</script>',
+])
+def test_unsafe_or_incomplete_annotations_refused(body):
+    with pytest.raises(ValueError):
+        data.cad_objects(svg(body),(100,100))
+
+
+def test_off_page_annotation_not_invented_as_visible():
+    raw=svg('<path semantic-id="7" instance-id="2" d="M110 110 L120 120"/>')
+    with pytest.raises(ValueError,match='No visible'):
+        data.cad_objects(raw,(100,100))
+
+
+def test_render_holes_and_added_text_metadata():
+    room=Polygon([(0,0),(100,0),(100,100),(0,100)],holes=[[(40,40),(60,40),(60,60),(40,60)]])
+    plan={'bedroom':MultiPolygon([room]),'wall':MultiPolygon([box(-2,-2,0,102)]),
+          'window':MultiPolygon([box(0,5,1,20)])}
+    image,objects,frame=data.render_resplan(plan)
+    assert image.size==(640,640)
+    assert frame['metric_scale_available'] is False
+    rooms=[o for o in objects if o['category']=='bedroom']
+    assert len(rooms)==1 and rooms[0]['label']=='bedroom 1'
+    assert 'label_bbox' in rooms[0]
+    # Added OCR box is the actual text extent, not the whole room boundary.
+    assert rooms[0]['label_bbox']!=rooms[0]['bbox']
+    assert image.getpixel((320,320))==(255,255,255)
+
+
+def test_duplicate_clusters_preserve_publisher_test_and_remove_training():
+    raw=data.semantic_fingerprint({'bedroom':box(0,0,10,10)})
+    items=[{'source_id':'resplan:1','split':'train','fingerprint':raw},
+           {'source_id':'resplan:2','split':'test','fingerprint':raw},
+           {'source_id':'resplan:3','split':'validation','fingerprint':raw}]
+    admitted,removed=data.protect_splits(items)
+    assert [x['source_id'] for x in admitted]==['resplan:2']
+    assert {x['source_id'] for x in removed}=={'resplan:1','resplan:3'}
+
+
+def test_semantic_fingerprint_does_not_merge_different_room_layouts():
+    a={'bedroom':box(0,0,4,10),'kitchen':box(6,0,10,10)}
+    b={'bedroom':box(0,0,10,4),'kitchen':box(0,6,10,10)}
+    c={'bedroom':box(0,0,10,10)}
+    assert data.semantic_fingerprint(a)==data.semantic_fingerprint(b)
+    assert data.semantic_fingerprint(a)!=data.semantic_fingerprint(c)
+
+
+def test_negative_classes_must_belong_to_actual_taxonomy():
+    objects=[{'category':'single_door','bbox':[10,10,200,200]}]
+    questions=list(data.make_questions('floorplancad:example',objects,'publisher_annotations',False,
+                                      eligible_categories=['single_door','window']))
+    counts={q['target']['category']:q['target']['value'] for q in questions if q['task']=='count' and q['query_region'] is None}
+    assert counts=={'window':0,'single_door':1}
+    assert all(q['task']!='read_text' for q in questions)
+
+
+def test_region_count_uses_defined_center_rule():
+    objects=[{'category':'bedroom','bbox':[0,0,500,500]},
+             {'category':'window','bbox':[450,450,650,650]}]
+    regional=[q for q in data.make_questions('resplan:1',objects,'rendered_publisher_geometry',True)
+              if q['task']=='count' and q['query_region']==[0,0,500,500]]
+    assert regional[0]['target']['value']==0
+
+
+def test_router_does_not_send_unsupported_fixtures_to_geometry_algorithm():
+    row={'task':'count','target':{'category':'toilet'},'query_region':None}
+    routed=data.router_target(row)
+    assert routed['steps'][0]['tool']=='crop_region'
+    assert routed['escalation']=='vision'
+    assert data.router_target({**row,'target':{'category':'window'}})['steps'][0]['tool']=='get_algorithms'
+    assert data.router_target({**row,'target':{'category':'window'},'query_region':[1,2,20,30]})['steps'][0]['tool']=='crop_region'
+
+
+def test_metric_answer_abstains_without_calibration():
+    question=list(data.make_questions('resplan:1',[],'rendered_publisher_geometry',True))[-1]
+    assert question['target']['value'] is None
+    assert question['target']['unit']=='none'
+    assert data.router_target(question)['operation']=='abstain'
+
+
+@pytest.mark.parametrize('kind,value',[('count',True),('count',-1),('count','3'),('spatial',1),('abstain','unknown')])
+def test_typed_schema_does_not_silently_coerce_answers(kind,value):
+    target=data.answer(kind,'window',value,'publisher_annotations')
+    with pytest.raises(ValidationError):
+        Draft202012Validator(data.ANSWER_SCHEMA).validate(target)
+
+
+def test_pickle_cannot_resolve_arbitrary_classes():
+    class Attack:
+        def __reduce__(self):
+            return eval,('1+1',)
+    with pytest.raises(ValueError,match='Unapproved'):
+        data.GeometryOnlyUnpickler(io.BytesIO(pickle.dumps(Attack()))).load()
+
+
+@pytest.mark.parametrize('name',['../keys.json','/tmp/keys','a/../../keys','a\\keys',''])
+def test_paths_cannot_escape_dataset(tmp_path,name):
+    with pytest.raises(ValueError):
+        data.safe_relative(tmp_path,name)
+
+
+def test_cubicasa_exclusions_are_not_silently_disabled(tmp_path):
+    path=tmp_path/'exclusions.json'
+    data.dump(path,{'schema':'planproof-qualification-exclusions-v1','group_ids':['cubi:example'],
+                   'source_sha256':['a'*64],'decoded_sha256':['b'*64]})
+    assert 'cubi:example' in data.load_exclusions(path)['group_ids']
+    data.dump(path,{'schema':'unknown'})
+    with pytest.raises(ValueError):
+        data.load_exclusions(path)
+
+
+def test_legacy_owned_admission_rejects_external_protocol(tmp_path):
+    from tools.free_agent_train import admit_data
+    manifest=tmp_path/'manifest.json'
+    data.dump(manifest,{'schema':data.VERSION,'protocol':data.VERSION})
+    with pytest.raises(ValueError,match='owned source data protocol'):
+        admit_data('vision',tmp_path,manifest)
