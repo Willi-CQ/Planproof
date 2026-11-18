@@ -439,12 +439,12 @@ def align_native_generation_tokens(model, processor):
             'tokenizer_or_processor_assets_modified': False}
 
 
-def load_model(task, model_root, adapter_root):
+def load_model(task, model_root, adapter_root, *, device=0):
     import torch
     from peft import PeftModel, prepare_model_for_kbit_training
     from transformers import AutoModelForCausalLM, AutoTokenizer, AutoProcessor, BitsAndBytesConfig, Qwen3_5ForConditionalGeneration
     kwargs = {'local_files_only': True, 'trust_remote_code': False, 'use_safetensors': True,
-              'dtype': torch.float16, 'attn_implementation': 'sdpa', 'device_map': {'': 0}}
+              'dtype': torch.float16, 'attn_implementation': 'sdpa', 'device_map': {'': device}}
     if task == 'router':
         kwargs['quantization_config'] = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type='nf4',
                                                           bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype=torch.float16)

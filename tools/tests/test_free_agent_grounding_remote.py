@@ -1,5 +1,6 @@
 """Research-worker contract checks; executed only on the private CPU worker."""
 from copy import deepcopy
+import io
 
 import pytest
 
@@ -62,3 +63,21 @@ def test_crop_edge_count_ambiguity_never_becomes_zero():
     witness['parsed']['objects'] = [{'category': 'window', 'bbox': [495, 100, 550, 200]}]
     result = g.merge_inventory([witness, detail], category_name='window')
     assert result['status'] == 'candidate' and result['value'] == 1
+
+
+def test_public_packet_contains_replayable_original_and_no_heldout_keys(tmp_path):
+    from PIL import Image
+    source = io.BytesIO()
+    Image.new('RGB', (511, 231), 'white').save(source, format='PNG')
+    sample = row('FloorPlanCAD', 'classify', 'en', 1)
+    sample['split'] = 'validation'
+    entry = remote.write_views(sample, source.getvalue(), tmp_path)
+    assert not {'target', 'objects', 'annotation_path', 'provenance'} & set(entry)
+    assert (tmp_path / entry['source']).read_bytes() == source.getvalue()
+    assert entry['context']['image_size'] == [511, 231]
+    for arm, views in entry['arms'].items():
+        for index, item in enumerate(views):
+            raw, replay = g.execute_crop(tmp_path / entry['source'], entry['context'],
+                                         g.choose_views(entry['context'], arm)[index], item['view']['view_id'])
+            assert replay == item['view']
+            assert raw == (tmp_path / item['image']).read_bytes()
