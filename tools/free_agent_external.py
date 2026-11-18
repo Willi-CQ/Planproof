@@ -94,7 +94,8 @@ def select_balanced(rows, count, split):
                 while positions[key] < len(candidates[key]):
                     row = candidates[key][positions[key]]
                     positions[key] += 1
-                    public_hash = identity(row.get('prompt', row.get('messages', [])[:-1]))
+                    public_hash = identity(row['prompt'] if 'prompt' in row else
+                                           {'messages': row['messages'][:-1], 'images': row['images']})
                     if row['source_id'] in source_ids or public_hash in prompt_hashes:
                         continue
                     selected.append(row)

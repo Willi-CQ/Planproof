@@ -147,6 +147,17 @@ def test_owned_only_training_admission_is_unchanged_and_rejects_external(tmp_pat
         admit_data('router', tmp_path, manifest)
 
 
+def test_visual_prompt_identity_includes_actual_image_binding():
+    fixture = rows()
+    for row in fixture:
+        row.pop('prompt')
+        row['messages'] = [{'role': 'user', 'content': 'Same public text, different drawing'},
+                           {'role': 'assistant', 'content': 'SECRET'}]
+        row['images'] = [row['source_id'] + '.png']
+    selected, report = external.select_balanced(iter(fixture), 16, 'train')
+    assert len(selected) == report['unique_source_plans'] == 16
+
+
 def test_external_config_keeps_actual_context_and_separate_data_protocol(monkeypatch):
     from tools.free_agent_external_remote import training_config
     monkeypatch.setenv('PLANPROOF_TRAIN_EXECUTION_PROFILE', 'schemafull')
