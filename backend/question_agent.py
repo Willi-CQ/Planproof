@@ -200,9 +200,10 @@ class TextEvidenceRequired(ValueError):
 
 
 TEXT_EVIDENCE_REPAIR = (
-    'Text evidence finalization needs an issued text_evidence_id for one unambiguous '
+    'Call inspect_regions to obtain an issued text_evidence_id for one unambiguous '
     'source observation inside the explicitly requested region with its declared coordinate frame '
-    '(normalized 0..1000 or original page pixels). Use answer=null and unit="text" '
+    '(normalized 0..1000 or original page pixels). Image IDs such as crop-1 cannot '
+    'substitute for an issued text_evidence_id. Use answer=null and unit="text" '
     'to copy that original string exactly; do not retype or normalize it. Otherwise abstain.'
 )
 
@@ -774,10 +775,11 @@ class DrawingAgent:
             ],
         }
 
-    def record_inspection(self, result, *, counting=True, image_ids=None):
+    def record_inspection(self, result, *, counting=True, image_ids=None, text_reading=True):
         if result.get("status") == "ok" and isinstance(result.get("result"), dict):
             advisory = result["result"]
-            self.register_text_evidence(result, image_ids=image_ids)
+            if text_reading:
+                self.register_text_evidence(result, image_ids=image_ids)
             if self.count_unit and counting:
                 ids = {c["image_id"] for c in advisory.get("citations", [])}
                 for image_id in ids & self.images.keys():
@@ -805,20 +807,40 @@ class DrawingAgent:
         return hashlib.sha256(json.dumps(payload, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
     def register_text_evidence(self, result, *, image_ids=None):
-        """Preserve one validated specialist literal; its semantics remain advisory."""
+        """Preserve one source-bound specialist proposal, not certified printed text."""
         if not self.text_evidence_enabled or str(self.request.unit or '').lower() != 'text':
             return
+        if requested_text_region(self.request.question, self.page.width, self.page.height) is None:
+            return
         advisory = result['result']
-        if (advisory.get('status') != 'answered' or not isinstance(advisory.get('answer'), str)
+        # VisualSpecialist's real observation contract is distinct from the
+        # coordinator answer contract. In particular its review verdict may be
+        # uncertain while the original visible observation has status=observed.
+        if (advisory.get('status') != 'observed' or not isinstance(advisory.get('answer'), str)
                 or not advisory['answer'] or len(advisory['answer']) > 4000
                 or advisory.get('unit') not in (None, 'text')
+                or advisory.get('verdict') not in ('supported', 'uncertain')
+                or not isinstance(advisory.get('findings'), list)
+                or not 1 <= len(advisory['findings']) <= 40
+                or not all(isinstance(finding, str) for finding in advisory['findings'])
+                or advisory.get('objects', []) != []
                 or not isinstance(advisory.get('citations'), list) or len(advisory['citations']) != 1
                 or not isinstance(image_ids, list)):
             return
+        # The declared room-number request narrows the string's type, but never
+        # extracts a number from prose or changes significant punctuation/zeros.
+        # Generic text remains a fallible specialist proposal under the existing
+        # explicit region/ambiguity/identity guards; prose can itself be printed.
+        if re.search(r'room number|raumnummer|numéro de pièce|huoneen numero', self.request.question, re.I):
+            identifier = r'[a-z]?\d+(?:[.-]\d+)*[a-z]?'
+            if len(advisory['answer']) > 80 or not re.fullmatch(
+                r'[ \t]*(?:' + identifier + '|"' + identifier + r'")[ \t]*', advisory['answer'], re.I
+            ):
+                return
         # Revalidate bounds and recompute transformations from the current images;
         # never trust a provider's claimed canonical box or image identity.
         try:
-            validate_output(advisory, 'answer', list(self.images.values()))
+            validate_citations(advisory['citations'], list(self.images.values()))
             citation = copy.deepcopy(advisory['citations'][0])
             if citation['image_id'] not in image_ids:
                 return
@@ -845,7 +867,8 @@ class DrawingAgent:
         result['text_evidence'] = [{'text_evidence_id': identity, 'text': record['text'],
             'citation': copy.deepcopy(citation), 'canonical_bbox': list(canonical),
             'coordinate_frame': 'original_page_pixels',
-            'semantic_status': 'model_proposed; image identity and bounds validated'}]
+            'semantic_status': 'model_proposed; image identity and bounds validated',
+            'identity_guarantee': 'Exact original specialist string; printed correctness is not verified.'}]
 
     def resolve_text_evidence(self, result):
         identity = result.get('text_evidence_id')
@@ -1024,7 +1047,8 @@ class DrawingAgent:
                 **({"http_status": value["http_status"]} if value.get("http_status") else {}),
             }
             current[key] = row
-            self.record_inspection(value, counting=purpose == "count", image_ids=[image.image_id])
+            self.record_inspection(value, counting=purpose == "count", image_ids=[image.image_id],
+                                   text_reading=purpose != "count")
             if value.get('text_evidence'):
                 row['text_evidence'] = value['text_evidence']
             if complete:
@@ -1524,7 +1548,9 @@ class DrawingAgent:
                 if timeout_seconds is not None
                 else self.specialist.answer(value, images, **options)
             )
-        self.record_inspection(result, counting=bool(count_question), image_ids=ids)
+        self.record_inspection(result, counting=bool(count_question), image_ids=ids,
+                               text_reading=name != 'review_answer' and not count_question
+                               and args.get('purpose', 'inspect') != 'count')
         return {
             "status": result["status"],
             "error_code": result.get("error_code"),

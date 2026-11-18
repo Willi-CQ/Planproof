@@ -1,6 +1,7 @@
 """Scripted provider tests exercise host behavior; these are not accuracy scores."""
 
 import io
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -142,8 +143,9 @@ def text_copy_agent(monkeypatch, *, question=None):
 
 
 def text_observation(value, image_id, text='007.04', *, box=None, supplied=None):
-    result = {'status': 'ok', 'result': {'status': 'answered', 'answer': text, 'unit': 'text',
-        'explanation': 'Literal source transcription; semantic reading remains fallible.',
+    result = {'status': 'ok', 'result': {'status': 'observed', 'answer': text,
+        'findings': ['A printed label is visible; semantic reading remains fallible.'],
+        'verdict': 'uncertain', 'objects': [],
         'citations': [{'image_id': image_id, 'bbox': box or [5, 5, 30, 15]}]}}
     value.record_inspection(result, image_ids=supplied if supplied is not None else [image_id])
     return result
@@ -245,9 +247,9 @@ def test_text_evidence_rejects_wrong_supplied_image_and_invalid_citation(monkeyp
 ])
 def test_text_evidence_refuses_ambiguous_coordinate_frames_and_unknown_scope(monkeypatch, question):
     value, image_id = text_copy_agent(monkeypatch, question=question)
-    identity = text_observation(value, image_id)['text_evidence'][0]['text_evidence_id']
+    assert 'text_evidence' not in text_observation(value, image_id)
     with pytest.raises(TextEvidenceRequired):
-        value.finish(text_copy_submission(identity))
+        value.finish(text_copy_submission('not-issued'))
 
 
 def test_text_evidence_explicit_pixel_frame_never_rescales_by_value_range(monkeypatch):
@@ -331,6 +333,115 @@ def test_text_evidence_scripted_tool_repair_selects_issued_id_without_retyping(m
     rejected = result['tool_trace'][0]['result']
     assert rejected['error_code'] == 'TextEvidenceRequired'
     assert 'answer=null' in rejected['instruction']
+    assert 'inspect_regions' in rejected['instruction']
+    assert 'Image IDs such as crop-1 cannot substitute' in rejected['instruction']
+
+
+@pytest.mark.parametrize('literal', ['10.01', '010.01', '"007.04"', ' 007.04\t'])
+@pytest.mark.parametrize('verdict', ['supported', 'uncertain'])
+def test_real_visual_specialist_observation_issues_exact_literal_for_finalization(monkeypatch, literal, verdict):
+    """Exercise real observation validation and normalized-to-pixel conversion."""
+    from copy import deepcopy
+    from visual_specialist import VisualSpecialist
+
+    value, image_id = text_copy_agent(monkeypatch, question=(
+        'Read the room number in region [100,200,500,600] (normalized 0..1000).'))
+    raw = {'status': 'observed', 'answer': literal,
+           'findings': ['Room number label is clearly visible in the image.'],
+           'verdict': verdict, 'objects': [],
+           'citations': [{'image_id': image_id, 'bbox': [0, 0, 1000, 1000]}]}
+    original = deepcopy(raw)
+    backend = Mock()
+    backend.complete.return_value = {'content': json.dumps(raw), 'usage': {'total_tokens': 20}}
+    specialist = VisualSpecialist(SimpleNamespace(backends={'feedback': backend}))
+    observation = specialist.answer('What room number label is visible in this region?', [value.images[image_id]])
+    assert observation['status'] == 'ok'
+    assert observation['result']['status'] == 'observed'
+    assert observation['result']['answer'] == literal
+    assert 'explanation' not in observation['result']
+    assert raw == original
+    value.record_inspection(observation, image_ids=[image_id])
+    issued = observation['text_evidence'][0]
+    assert issued['text'] == literal and issued['canonical_bbox'] == [20, 20, 100, 60]
+    answer = value.finish(text_copy_submission(issued['text_evidence_id']))
+    assert answer['answer'] == literal
+    assert answer['citations'] == [{'image_id': image_id, 'bbox': [0.0, 0.0, 80.0, 40.0]}]
+    assert observation['result']['status'] == 'observed'
+
+
+@pytest.mark.parametrize('text', [
+    'The room number is 007.04', '007.04 or 008.04', '007.04 m2', '7 rooms',
+    '007.04\n008.04', 'A' * 81,
+])
+def test_scoped_room_number_copy_never_extracts_identifier_from_prose_or_ambiguity(monkeypatch, text):
+    value, image_id = text_copy_agent(monkeypatch, question=(
+        'Read the room number in region [100,200,500,600] (normalized 0..1000).'))
+    observation = text_observation(value, image_id, text)
+    assert 'text_evidence' not in observation and not value.text_evidence
+
+
+def test_review_and_count_routes_cannot_register_a_text_proposal(monkeypatch):
+    value, image_id = text_copy_agent(monkeypatch)
+    observation = {'status': 'ok', 'result': {
+        'status': 'observed', 'answer': '007.04', 'findings': ['Visible room identifier'],
+        'verdict': 'supported', 'objects': [],
+        'citations': [{'image_id': image_id, 'bbox': [5, 5, 30, 15]}]}}
+    value.record_inspection(observation, image_ids=[image_id], text_reading=False)
+    assert 'text_evidence' not in observation and not value.text_evidence
+    value.specialist = Mock()
+    value.specialist.review.return_value = observation
+    result, _ = value.execute('review_answer', {'image_ids': [image_id], 'candidate': '007.04'})
+    assert result['status'] == 'ok'
+    assert 'text_evidence' not in result and not value.text_evidence
+    value.specialist.answer.return_value = observation
+    result, _ = value.execute('inspect_nemotron', {
+        'image_ids': [image_id], 'question': 'Count the marks.', 'purpose': 'count'})
+    assert result['status'] == 'ok'
+    assert 'text_evidence' not in result and not value.text_evidence
+
+
+def test_generic_scoped_text_copy_certifies_identity_not_printed_correctness(monkeypatch):
+    value, image_id = text_copy_agent(monkeypatch)
+    proposed = ' This may be descriptive prose or genuinely printed text.\t'
+    observation = text_observation(value, image_id, proposed)
+    issued = observation['text_evidence'][0]
+    assert issued['semantic_status'].startswith('model_proposed')
+    assert 'printed correctness is not verified' in issued['identity_guarantee']
+    assert value.finish(text_copy_submission(issued['text_evidence_id']))['answer'] == proposed
+
+
+@pytest.mark.parametrize('change', [
+    {'status': 'uncertain'}, {'status': 'answered'}, {'answer': 7.04},
+    {'answer': None}, {'unit': 'm2'}, {'unit': 'count'}, {'verdict': 'revise'},
+    {'answer': None, 'explanation': '007.04', 'suggested_answer': '007.04'},
+    {'findings': []}, {'findings': 'A visible label'}, {'findings': [17]},
+    {'objects': [{'image_id': 'crop-1', 'bbox': [0, 0, 10, 10]}]},
+    {'citations': [{'image_id': 'crop-1', 'bbox': [0, 0, 10, 10]},
+                   {'image_id': 'crop-1', 'bbox': [10, 10, 20, 20]}]},
+])
+def test_text_registry_refuses_nontext_or_uncertain_observation_contracts(monkeypatch, change):
+    value, image_id = text_copy_agent(monkeypatch)
+    observation = {'status': 'ok', 'result': {
+        'status': 'observed', 'answer': '007.04', 'findings': ['Visible room identifier'],
+        'verdict': 'uncertain', 'objects': [],
+        'citations': [{'image_id': image_id, 'bbox': [5, 5, 30, 15]}], **change}}
+    value.record_inspection(observation, image_ids=[image_id])
+    assert 'text_evidence' not in observation and not value.text_evidence
+
+
+@pytest.mark.parametrize('status', ['uncertain', 'answered'])
+def test_real_specialist_uncertain_or_invented_answer_shape_cannot_issue_id(monkeypatch, status):
+    from visual_specialist import VisualSpecialist
+
+    value, image_id = text_copy_agent(monkeypatch)
+    backend = Mock()
+    backend.complete.return_value = {'content': json.dumps({
+        'status': status, 'answer': '007.04', 'findings': ['Identifier may be unreadable'],
+        'verdict': 'uncertain', 'citations': [{'image_id': image_id, 'bbox': [0, 0, 1000, 1000]}]})}
+    specialist = VisualSpecialist(SimpleNamespace(backends={'feedback': backend}))
+    observation = specialist.answer('Read the visible identifier.', [value.images[image_id]])
+    value.record_inspection(observation, image_ids=[image_id])
+    assert 'text_evidence' not in observation and not value.text_evidence
 
 
 @pytest.mark.parametrize("unit", ["rooms", " floors ", "door openings", "bathtubs"])
