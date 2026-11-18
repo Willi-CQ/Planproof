@@ -1,0 +1,64 @@
+"""Research-worker contract checks; executed only on the private CPU worker."""
+from copy import deepcopy
+
+import pytest
+
+from tools import free_agent_grounding as g
+from tools import free_agent_grounding_remote as remote
+
+
+def row(source, task, language, ordinal, value=1):
+    q = {'classify': 'Identify the annotated object whose bounding box is [100,100,200,200].',
+         'locate': 'Locate every annotated window instance. Return all bounding boxes.',
+         'count': 'How many annotated window instances are visible in this complete image?'}[task]
+    if language == 'de':
+        q = {'classify': 'Bestimme die Klasse des annotierten Objekts mit Rahmen [100,100,200,200].',
+             'locate': 'Lokalisiere alle annotierten Instanzen der Klasse Fenster und gib alle Rahmen zurück.',
+             'count': 'Wie viele annotierte Instanzen der Klasse Fenster sind in diesem vollständigen Bild sichtbar?'}[task]
+    return {'id': f'{source}-{task}-{language}-{ordinal}', 'source_id': f'{source}:{ordinal}',
+            'group_id': f'{source}-group-{ordinal}', 'task': task, 'language': language,
+            'question': q, 'query_region': [100, 100, 200, 200] if task == 'classify' else None,
+            'target': {'value': value}, 'provenance': {'dataset': source, 'source_image_sha256': 'a'*64,
+            'image_size': [640, 480], 'source_kind': 'publisher_CAD_raster', 'coverage': 'publisher_annotations'}}
+
+
+def test_selection_frozen_disjoint_with_positive_zero_language_balance():
+    candidates = [row(source, task, lang, i, i % 2) for source in ('FloorPlanCAD', 'ResPlan')
+                  for task in ('classify', 'locate', 'count') for lang in ('en', 'de') for i in range(30)]
+    old = {'FloorPlanCAD-group-0', 'ResPlan-group-0'}
+    a = remote.select_packet(candidates, old, 'A')
+    b = remote.select_packet(candidates, old | {r['group_id'] for r in a}, 'B')
+    assert len(a) == 16 and len(b) == 8
+    assert not {r['group_id'] for r in a} & {r['group_id'] for r in b}
+    assert not {r['group_id'] for r in a+b} & old
+    assert a == remote.select_packet(list(reversed(candidates)), old, 'A')
+    assert sum(r['language'] == 'en' for r in a) == 8
+    assert sum(r['task'] == 'count' and r['target']['value'] == 0 for r in a) == 2
+
+
+def test_selection_no_hidden_prediction_dependency():
+    with pytest.raises(ValueError, match='No uninspected group'):
+        remote.select_packet([], set(), 'A')
+    assert remote.GATE['minimum_classification_net_gain'] == 2
+    assert remote.GATE['minimum_free_grounding_tp_gain'] == 1
+
+
+def test_partial_objects_are_not_negative_training_labels():
+    assert remote.intersects([400, 100, 600, 200], [0, 0, 550, 1000])
+    assert not remote.contained([400, 100, 600, 200], [0, 0, 550, 1000])
+    assert not remote.intersects([550, 100, 600, 200], [0, 0, 550, 1000])
+
+
+def test_crop_edge_count_ambiguity_never_becomes_zero():
+    base = {'source_id': 'source', 'source_image_sha256': 'a'*64, 'view_id': 'detail',
+            'source_bbox': [0, 0, 550, 1000]}
+    detail = {'status': 'answered', 'view': base,
+              'parsed': {'kind': 'locate', 'objects': [{'category': 'window', 'bbox': [900, 100, 1000, 200]}]}}
+    full = {'status': 'answered', 'view': {**base, 'source_bbox': [0, 0, 1000, 1000], 'view_id': 'full'},
+            'parsed': {'kind': 'locate', 'objects': []}}
+    result = g.merge_inventory([full, detail], category_name='window')
+    assert result['status'] == 'incomplete' and result['value'] is None
+    witness = deepcopy(full)
+    witness['parsed']['objects'] = [{'category': 'window', 'bbox': [495, 100, 550, 200]}]
+    result = g.merge_inventory([witness, detail], category_name='window')
+    assert result['status'] == 'candidate' and result['value'] == 1

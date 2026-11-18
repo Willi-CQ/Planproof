@@ -347,7 +347,7 @@ def covers_region(views, requested_region):
 def merge_inventory(predictions, *, category_name, requested_region=None):
     """Map locations, record fallible deduplication; never sum crop scalar counts."""
     from tools.free_agent_train import bbox_iou
-    objects, rejected, duplicates = [], [], []
+    objects, rejected, duplicates, clipped = [], [], [], []
     if not predictions or not covers_region([p['view'] for p in predictions], requested_region or [0, 0, 1000, 1000]):
         return {'status': 'incomplete', 'objects': [], 'value': None, 'reason': 'Requested source region is not covered'}
     identities = {(p['view']['source_id'], p['view']['source_image_sha256']) for p in predictions}
@@ -366,6 +366,16 @@ def merge_inventory(predictions, *, category_name, requested_region=None):
                     continue
                 local = box(obj['bbox'])
                 mapped = map_box(local, item['view'])
+                source_bounds = item['view']['source_bbox']
+                # A detail-edge box may be only part of an object. Do not add
+                # it as a new countable instance without an unclipped witness.
+                touches_internal_edge = any(
+                    abs(local[i] - (0 if i < 2 else 1000)) <= 1
+                    and abs(source_bounds[i] - (0 if i < 2 else 1000)) > 1
+                    for i in range(4))
+                if touches_internal_edge:
+                    clipped.append({'category': category_name, 'bbox': mapped, 'view_id': item['view']['view_id']})
+                    continue
                 if requested_region is not None:
                     cx, cy = (mapped[0]+mapped[2])/2, (mapped[1]+mapped[3])/2
                     if not (requested_region[0] <= cx <= requested_region[2] and requested_region[1] <= cy <= requested_region[3]):
@@ -379,6 +389,10 @@ def merge_inventory(predictions, *, category_name, requested_region=None):
                                 'verification': 'model_proposal_not_human_verified'})
             except (ValueError, TypeError, KeyError) as exc:
                 return {'status': 'incomplete', 'objects': [], 'value': None, 'reason': str(exc)}
+    unresolved = [obj for obj in clipped if not any(bbox_iou(obj['bbox'], old['bbox']) >= .5 for old in objects)]
+    if unresolved:
+        return {'status': 'incomplete', 'objects': objects, 'value': None,
+                'reason': 'Unresolved crop-edge truncation', 'clipped_proposals': unresolved}
     return {'status': 'candidate', 'objects': objects, 'value': len(objects), 'rejected': rejected,
             'duplicate_decisions': duplicates, 'count_method': 'length_of_source_bound_deduplicated_inventory',
             'recognition_completeness_verified': False, 'qualified': False}
