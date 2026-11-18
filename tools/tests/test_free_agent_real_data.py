@@ -64,6 +64,24 @@ def test_render_holes_and_added_text_metadata():
     assert image.getpixel((320,320))==(255,255,255)
 
 
+def test_nullable_publisher_layers_are_preserved_without_crashing():
+    plan={'bedroom':box(0,0,50,50),'window':None,'door':None}
+    image,objects,_=data.render_resplan(plan)
+    assert image.width==640 and len(objects)==1
+    assert data.geometry_identity(plan)==data.geometry_identity(dict(plan))
+    assert data.geometry_identity(plan)!=data.geometry_identity({'bedroom':plan['bedroom']})
+
+
+def test_public_prompts_ignore_provenance_answer_fields():
+    proof={'source_kind':'publisher_CAD_raster','image_size':[800,600],'coverage':'publisher_annotations',
+           'secret_answer':'DO_NOT_INCLUDE_THIS_ANSWER'}
+    router=data.public_router_prompt('Count windows.',proof,None,data.contract())
+    vision=data.public_vision_prompt('Count windows.',proof,data.ANSWER_SCHEMA)
+    assert 'DO_NOT_INCLUDE_THIS_ANSWER' not in data.canonical(router+vision)
+    assert 'Available tool parameter schemas' in router[0]['content']
+    assert 'get_algorithms' in router[0]['content']
+
+
 def test_duplicate_clusters_preserve_publisher_test_and_remove_training():
     raw=data.semantic_fingerprint({'bedroom':box(0,0,10,10)})
     items=[{'source_id':'resplan:1','split':'train','fingerprint':raw},

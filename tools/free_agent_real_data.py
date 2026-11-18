@@ -133,6 +133,12 @@ def polygon_parts(geometry):
     raise ValueError('Only publisher polygon instances are admitted')
 
 
+def geometry_identity(plan):
+    """Publisher None means no geometry, and must stay explicit in provenance."""
+    return digest({k:plan[k].wkb_hex if plan[k] is not None else None
+                   for k in (*ROOMS,'wall','door','window','front_door') if k in plan})
+
+
 def norm_box(bounds, width, height):
     values = [float(v) for v in bounds]
     if not all(math.isfinite(v) for v in values) or width <= 0 or height <= 0:
@@ -400,6 +406,20 @@ def contract():
             'metric_note':'No guessed metres-per-pixel; metric-area questions abstain.'}
 
 
+def public_vision_prompt(question, proof, schema):
+    user_text=question+'\n'+canonical({'image_size':proof['image_size'],
+        'coordinate_frame':'image_normalized_0_1000','coverage':proof['coverage']})
+    return [{'role':'system','content':'Return one JSON object only, without Markdown. Normative output schema: '+canonical(schema)},
+            {'role':'user','content':[{'type':'image'},{'type':'text','text':user_text}]}]
+
+
+def public_router_prompt(question, proof, region, schemas):
+    return [{'role':'system','content':'Choose the next observable DrawingAgent program. No Markdown. Output schema: '+canonical(schemas['router_target_schema'])+
+             '\nAvailable tool parameter schemas: '+canonical(schemas['tools'])},
+            {'role':'user','content':canonical({'question':question,'source_kind':proof['source_kind'],
+              'metric_scale_available':False,'native_text_available':False,'region':region})}]
+
+
 class Writer:
     def __init__(self, root):
         self.root = Path(root)
@@ -439,11 +459,8 @@ class Writer:
                       'images':[image_path],'target':target,'provenance':proof,
                       'label_status':'derived_publisher_annotation','query_region':question['query_region']}
             self.write('qa',split,source)
-            user_text = question['question'] + '\n' + canonical({'image_size':[width,height],
-                       'coordinate_frame':'image_normalized_0_1000','coverage':proof['coverage']})
             vision = {k:v for k,v in source.items() if k not in ('question','query_region')}
-            vision['messages']=[{'role':'system','content':'Return one JSON object only, without Markdown. Normative output schema: '+self.contract_text},
-                {'role':'user','content':[{'type':'image'},{'type':'text','text':user_text}]},
+            vision['messages']=public_vision_prompt(question['question'],proof,ANSWER_SCHEMA)+[
                 {'role':'assistant','content':canonical(target)}]
             self.write('vision',split,vision)
             routing = router_target(question)
@@ -452,9 +469,7 @@ class Writer:
                 self.tool_validators[step['tool']].validate(step['arguments'])
             router = {k:v for k,v in source.items() if k not in ('images','target','question','query_region')}
             router['target']=routing
-            router['prompt']=[{'role':'system','content':'Choose the next observable DrawingAgent program. No Markdown. Output schema: '+canonical(TARGET_SCHEMA)},
-                              {'role':'user','content':canonical({'question':question['question'],'source_kind':proof['source_kind'],
-                               'metric_scale_available':False,'native_text_available':False,'region':question['query_region']})}]
+            router['prompt']=public_router_prompt(question['question'],proof,question['query_region'],self.schema)
             router['completion']=[{'role':'assistant','content':canonical(routing)}]
             router['available_tools']=list(TOOLS)
             self.write('router',split,router)
@@ -521,7 +536,7 @@ def build_resplan(archive, root, writer, exclusions):
         path.write_bytes(raw)
         spec_path=f'source_annotations/{split}/resplan-{int(plan["id"]):05d}.json'
         dump(Path(root)/spec_path,{'source_id':source_id,'objects':objects,'transform':transform,
-            'publisher_geometry_sha256':digest({k:plan[k].wkb_hex for k in (*ROOMS,'wall','door','window','front_door') if k in plan}),
+            'publisher_geometry_sha256':geometry_identity(plan),
             'coordinates_are_not_assumed_metric':True})
         proof={'dataset':'ResPlan','dataset_revision':RESPLAN_REVISION,'archive_sha256':RESPLAN_ZIP_SHA256,
                'source_url':RESPLAN_BASE+'ResPlan.zip','license':'CC-BY-4.0',
@@ -780,10 +795,15 @@ def validate(root):
                     if task=='vision':
                         if row['target']!=source['target'] or json.loads(row['messages'][-1]['content'])!=row['target']:
                             raise ValueError('Vision assistant gold mismatch')
+                        if row['images']!=source['images'] or row['messages'][:-1]!=public_vision_prompt(
+                                source['question'],source['provenance'],ANSWER_SCHEMA):
+                            raise ValueError('Vision source image or public prompt mismatch')
                         user=row['messages'][-2]['content']
                         if sum(p.get('type')=='image' for p in user)!=len(row['images']):
                             raise ValueError('Image placeholder count mismatch')
                     else:
+                        if row['prompt']!=public_router_prompt(source['question'],source['provenance'],source['query_region'],contract()):
+                            raise ValueError('Router public prompt mismatch')
                         prompt_key=digest(row['prompt'])
                         if prompt_key in routing_prompts:
                             raise ValueError('Repeated routing prompt across prepared splits')

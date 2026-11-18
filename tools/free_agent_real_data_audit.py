@@ -99,7 +99,8 @@ def inspect_prompts(root):
                 row=json.loads(line)
                 source=qa[row['id']]
                 proof=source['provenance']
-                expected=[{'role':'system','content':'Choose the next observable DrawingAgent program. No Markdown. Output schema: '+canonical(contract['router_target_schema'])},
+                expected=[{'role':'system','content':'Choose the next observable DrawingAgent program. No Markdown. Output schema: '+canonical(contract['router_target_schema'])+
+                           '\nAvailable tool parameter schemas: '+canonical(contract['tools'])},
                     {'role':'user','content':canonical({'question':source['question'],'source_kind':proof['source_kind'],
                         'metric_scale_available':False,'native_text_available':False,'region':source['query_region']})}]
                 if row['prompt']!=expected or row['completion']!=[{'role':'assistant','content':canonical(row['target'])}]:
