@@ -35,6 +35,18 @@ def test_compiler_sets_only_known_fields_and_retains_actual_decisions():
     assert raw == original
 
 
+@pytest.mark.parametrize('name', ['stair', 'stairs'])
+def test_declared_native_stairs_capability_keeps_both_source_taxonomies(name):
+    public = context('Locate every annotated '+name+' instance. Return all bounding boxes.')
+    public['algorithm_classes'] = ['stairs']
+    raw = program()
+    raw.update(operation='locate', steps=[{'tool': 'get_algorithms', 'arguments': {'classes': ['stairs']}}])
+    compiled = g.compile_program(raw, public)
+    assert compiled['status'] == 'compiled'
+    assert compiled['program']['steps'] == raw['steps']
+    assert compiled['program']['scope']['category'] == name
+
+
 @pytest.mark.parametrize('change', ['operation', 'region', 'exclusion', 'tool', 'boolean', 'frame'])
 def test_compiler_refuses_semantic_changes_instead_of_fixing_them(change):
     raw, public = program(), context()

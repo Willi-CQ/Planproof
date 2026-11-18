@@ -162,7 +162,7 @@ def compile_program(proposal, context):
                     raise ValueError('Crop tool changed the public requested region')
             elif tool == 'get_algorithms':
                 wanted = request['category']
-                expected = wanted if wanted in ('door', 'window') else 'stairs' if wanted == 'stair' else 'room'
+                expected = wanted if wanted in ('door', 'window') else 'stairs' if wanted in ('stair', 'stairs') else 'room'
                 if args['classes'] != [expected]:
                     raise ValueError('Algorithm classes conflict with requested category')
                 if not set(args['classes']) <= set(context['algorithm_classes']):
