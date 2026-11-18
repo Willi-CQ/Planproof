@@ -90,6 +90,8 @@ def inspect_exclusions(prompt_root, package_root, packages, exclusion_path, orig
             native_seen.add(name.name)
     if native_seen!=set(native_bindings):
         raise ValueError('Original CAD image verification incomplete')
+    if {'floorplancad:'+Path(n).stem for n in native_seen}!={k for k,v in sources.items() if v['dataset']=='FloorPlanCAD'}:
+        raise ValueError('Native CAD verification does not cover the admitted source cohort')
     result={'status':'passed' if not matches else 'failed','source_plans':len(sources),
             'delivered_images_checked':delivered,'native_CAD_images_checked':len(native_seen),
             'exclusion_manifest_sha256':file_sha(exclusion_path),'overlap_matches':len(matches),
