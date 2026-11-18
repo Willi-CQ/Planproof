@@ -158,6 +158,21 @@ def test_visual_prompt_identity_includes_actual_image_binding():
     assert len(selected) == report['unique_source_plans'] == 16
 
 
+def test_rare_deduplicated_router_languages_can_share_a_plan_without_omission():
+    fixture = rows()
+    for source in external.SOURCES:
+        for lang in ('en', 'de'):
+            rare = deepcopy(next(r for r in fixture if r['provenance']['dataset'] == source and r['language'] == lang))
+            rare.update(id=source + '-rare-' + lang, source_id=source + '-rare-plan', task='abstain')
+            rare['prompt'] = [{'role': 'user', 'content': source + '-rare-' + lang}]
+            fixture.append(rare)
+    selected, report = external.select_balanced(iter(fixture), 24, 'train')
+    assert len(selected) == 24
+    assert len([r for r in selected if r['task'] == 'abstain']) == 4
+    assert report['maximum_questions_per_plan'] == 2
+    assert report['unique_source_plans'] == 22
+
+
 def test_external_config_keeps_actual_context_and_separate_data_protocol(monkeypatch):
     from tools.free_agent_external_remote import training_config
     monkeypatch.setenv('PLANPROOF_TRAIN_EXECUTION_PROFILE', 'schemafull')

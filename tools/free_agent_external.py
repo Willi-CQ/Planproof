@@ -57,7 +57,7 @@ def stratum(row):
 
 
 def select_balanced(rows, count, split):
-    """Fixed source halves, round-robin task/language, one question per image.
+    """Fixed source halves and coverage-first task/language round robin.
 
     Ranking uses public identities only, never targets, answer correctness, model
     outputs or loss. Bounded per-stratum reservoirs avoid retaining the full corpus.
@@ -81,25 +81,34 @@ def select_balanced(rows, count, split):
     candidates = {key: [x[2] for x in sorted(values, key=lambda x: (-x[0], x[1]))]
                   for key, values in heaps.items()}
     selected, source_ids, prompt_hashes = [], set(), set()
+    per_plan = Counter()
     distribution = Counter()
     for source in SOURCES:
         cells = sorted(key for key in candidates if key[0] == source)
         if not cells or len(cells) > quota:
             raise ValueError('Requested sample cannot cover all source/task/language cells')
+        # Deduplicated text-only router templates can retain EN/DE abstention
+        # questions from the SAME original plan. Their scarce cells go first;
+        # allow at most four distinct router questions per plan, versus one for
+        # vision, rather than silently omitting a language/task or duplicating
+        # prompts. The final distinct-plan count is reported explicitly.
+        coverage_order = sorted(cells, key=lambda key: (len(candidates[key]), key))
         positions = dict.fromkeys(cells, 0)
         retained = 0
         while retained < quota:
             progress = False
-            for key in cells:
+            for key in coverage_order:
                 while positions[key] < len(candidates[key]):
                     row = candidates[key][positions[key]]
                     positions[key] += 1
                     public_hash = identity(row['prompt'] if 'prompt' in row else
                                            {'messages': row['messages'][:-1], 'images': row['images']})
-                    if row['source_id'] in source_ids or public_hash in prompt_hashes:
+                    plan_cap = 4 if 'prompt' in row else 1
+                    if per_plan[row['source_id']] >= plan_cap or public_hash in prompt_hashes:
                         continue
                     selected.append(row)
                     source_ids.add(row['source_id'])
+                    per_plan[row['source_id']] += 1
                     prompt_hashes.add(public_hash)
                     distribution['/'.join(key)] += 1
                     retained += 1
@@ -110,10 +119,14 @@ def select_balanced(rows, count, split):
             if not progress:
                 raise ValueError('Insufficient distinct source plans/public prompts for the declared sample')
         if any(distribution['/'.join(key)] == 0 for key in cells):
-            raise ValueError('A supported source/task/language cell was omitted')
+            missing = [key for key in cells if distribution['/'.join(key)] == 0]
+            raise ValueError(f'Supported source/task/language cells omitted: {missing}; split={split}')
+    if len(source_ids) < count // 2:
+        raise ValueError('Sample contains too few distinct source plans')
     selected.sort(key=lambda row: identity({'order_seed': 49, 'id': row['id']}))
     return selected, {'count': len(selected), 'source_halves': dict(Counter(stratum(r)[0] for r in selected)),
                       'strata': dict(distribution), 'unique_source_plans': len(source_ids),
+                      'maximum_questions_per_plan': max(per_plan.values()),
                       'selection_uses_answers_or_model_outputs': False, 'split': split}
 
 
