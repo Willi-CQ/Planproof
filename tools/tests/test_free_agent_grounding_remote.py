@@ -6,6 +6,7 @@ import pytest
 
 from tools import free_agent_grounding as g
 from tools import free_agent_grounding_remote as remote
+from tools import free_agent_grounding_score as scorer
 
 
 def row(source, task, language, ordinal, value=1):
@@ -81,3 +82,29 @@ def test_public_packet_contains_replayable_original_and_no_heldout_keys(tmp_path
                                          g.choose_views(entry['context'], arm)[index], item['view']['view_id'])
             assert replay == item['view']
             assert raw == (tmp_path / item['image']).read_bytes()
+
+
+def test_closed_metrics_do_not_credit_supplied_classification_box():
+    sample = row('FloorPlanCAD', 'classify', 'en', 1)
+    sample['target'] = {'category': 'window', 'objects': [{'category': 'window', 'bbox': [100, 100, 200, 200]}]}
+    metric = scorer.evaluate(sample, {'status': 'candidate', 'answer': {'kind': 'classify', 'category': 'window', 'value': 'window', 'objects': sample['target']['objects']}}, {})
+    assert metric['success'] and 'matched' not in metric and 'expected' not in metric
+
+
+def test_closed_count_uses_original_annotations_for_grounding():
+    sample = row('FloorPlanCAD', 'count', 'en', 1)
+    sample['target'] = {'category': 'window', 'value': 1, 'objects': []}
+    annotation = {'objects': [{'category': 'window', 'bbox': [1, 2, 20, 30]}]}
+    metric = scorer.evaluate(sample, {'status': 'candidate', 'inventory': {'value': 0, 'objects': []}}, annotation)
+    assert not metric['success'] and metric['wrong_numeric']
+    assert metric['expected'] == 1 and metric['matched'] == 0
+
+
+def test_format_only_or_zero_shortcuts_cannot_pass_training_gate():
+    cases = [{'task': 'classify', 'source': source, 'success': False, 'status': 'candidate'}
+             for source in ('FloorPlanCAD', 'ResPlan')]
+    summary = scorer.summarize(cases)
+    result = scorer.progress_gate(summary, summary, [{'full': c, 'crop': c} for c in cases])
+    assert not result['passed']
+    assert not result['checks']['classification_net_gain']
+    assert not result['checks']['free_grounding_tp_gain']

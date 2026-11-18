@@ -105,7 +105,7 @@ def source_bytes(row, root, originals):
 
 
 def extract_originals(ids):
-    archive = mounted('train-00.tar.xz')
+    archive = mounted('real-data-stage/train-00.tar.xz')
     if env.digest(archive) != corpus.CAD_ARCHIVE_SHA256:
         raise ValueError('Official original raster archive changed')
     destination = Path('/tmp/grounding-native-cad')
