@@ -146,6 +146,32 @@ def independent_bank_audit(root):
             'human_reviewed': False, 'independent_human_truth_claim': False}
 
 
+def inspected_router_regressions():
+    from tools.free_agent_grounding_remote import unpack
+    from tools.free_agent_real_data import contract, router_target
+    validation = unpack('validation')
+    closed = mounted('external-router-results')
+    records = list(data.read_rows(closed / 'adapter-predictions.jsonl'))
+    ids = {r['id'] for r in records}
+    originals = {r['id']: r for r in data.read_rows(validation / 'qa/validation.jsonl') if r['id'] in ids}
+    raw_exact, compiled_exact, statuses = 0, 0, {}
+    for prediction in records:
+        row = originals[prediction['id']]
+        expected = router_target(row)
+        raw_exact += data.case_metrics(prediction, expected, 'router', contract())['exact_target']
+        proof = row['provenance']
+        context = g.public_context(row['question'], row['query_region'], source_id=row['source_id'],
+                                   source_image_sha256=proof['source_image_sha256'], image_size=proof['image_size'],
+                                   source_kind=proof['source_kind'], coverage=proof['coverage'])
+        compiled = g.compile_program(prediction.get('output', ''), context)
+        compiled_exact += compiled['program'] == expected
+        statuses[compiled['status']] = statuses.get(compiled['status'], 0)+1
+    return {'cases': len(records), 'raw_teacher_exact': raw_exact, 'compiled_teacher_exact': compiled_exact,
+            'compiled_statuses': statuses, 'previously_inspected_regression_only': True,
+            'historical_scores_modified': False, 'not_independent_semantic_review': True,
+            'actual_algorithm_execution_claimed': False, 'heldout_gold_exported': False}
+
+
 def cpu_admit(out, expected):
     env.remote_guard()
     import torch
@@ -159,6 +185,7 @@ def cpu_admit(out, expected):
         root, _ = verify_prepared()
         receipt['prepared_receipt_sha256'] = env.digest(root / 'receipt.json')
         receipt['independent_bank_audit'] = independent_bank_audit(root)
+        receipt['inspected_router_regressions'] = inspected_router_regressions()
         receipt['adapters'] = verify_adapters(expected)
         wheels = mounted('free-agent-results/training-wheels')
         env.verify_environment(wheels / 'environment-lock.json')
