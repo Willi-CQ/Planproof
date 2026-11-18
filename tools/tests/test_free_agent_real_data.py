@@ -14,9 +14,9 @@ def svg(body):
 
 
 def test_instances_are_not_primitive_counts():
-    raw=svg('<path semantic-id="7" instance-id="42" stroke-width="0" d="M10 10 L20 10 L20 20"/>'
-            '<path semantic-id="7" instance-id="42" stroke-width="0" d="M10 10 L10 20 L20 20"/>'
-            '<path semantic-id="33" instance-id="-1" d="M0 0 L100 0"/>')
+    raw=svg('<path semantic-id="9" instance-id="42" stroke-width="0" d="M10 10 L20 10 L20 20"/>'
+            '<path semantic-id="9" instance-id="42" stroke-width="0" d="M10 10 L10 20 L20 20"/>'
+            '<path semantic-id="1" instance-id="-1" d="M0 0 L100 0"/>')
     objects,frame=data.cad_objects(raw,(1200,1200))
     assert len(objects)==1
     assert objects[0]['category']=='window'
@@ -26,14 +26,14 @@ def test_instances_are_not_primitive_counts():
 
 def test_inherited_transform_and_nonsquare_frame():
     raw=('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">'
-         '<g transform="translate(20,10)"><path semantic-id="1" instance-id="3" '
+         '<g transform="translate(20,10)"><path semantic-id="3" instance-id="3" '
          'stroke-width="0" d="M0 0 L20 0 L20 20 L0 20 Z"/></g></svg>').encode()
     objects,_=data.cad_objects(raw,(1000,500))
     assert objects[0]['bbox']==[100,100,200,300]
 
 
 @pytest.mark.parametrize('body',[
-    '<path semantic-id="7" instance-id="-1" d="M1 1 L4 4"/>',
+    '<path semantic-id="9" instance-id="-1" d="M1 1 L4 4"/>',
     '<path semantic-id="99" instance-id="1" d="M1 1 L4 4"/>',
     '<image href="https://example.com/leak.png"/>',
     '<script>alert(1)</script>',
@@ -44,7 +44,7 @@ def test_unsafe_or_incomplete_annotations_refused(body):
 
 
 def test_off_page_annotation_not_invented_as_visible():
-    raw=svg('<path semantic-id="7" instance-id="2" d="M110 110 L120 120"/>')
+    raw=svg('<path semantic-id="9" instance-id="2" d="M110 110 L120 120"/>')
     with pytest.raises(ValueError,match='No visible'):
         data.cad_objects(raw,(100,100))
 
@@ -106,6 +106,16 @@ def test_router_does_not_send_unsupported_fixtures_to_geometry_algorithm():
     assert routed['escalation']=='vision'
     assert data.router_target({**row,'target':{'category':'window'}})['steps'][0]['tool']=='get_algorithms'
     assert data.router_target({**row,'target':{'category':'window'},'query_region':[1,2,20,30]})['steps'][0]['tool']=='crop_region'
+
+
+def test_actual_v2_taxonomy_cannot_turn_walls_into_doors():
+    raw=svg('<path semantic-id="1" instance-id="-1" d="M1 1 L50 1"/>'
+            '<path semantic-id="2" instance-id="-1" d="M1 5 L50 5"/>'
+            '<path semantic-id="3" instance-id="4" d="M10 10 L20 20"/>')
+    objects,_=data.cad_objects(raw,(100,100))
+    assert len(objects)==1 and objects[0]['category']=='single_door'
+    assert sorted(data.CAD_V2_TO_V1)==list(range(36))
+    assert sorted(data.CAD_V2_TO_V1.values())==list(range(36))
 
 
 def test_metric_answer_abstains_without_calibration():

@@ -37,6 +37,9 @@ CAD_CLASSES = dict(enumerate(('single_door','double_door','sliding_door','foldin
     'sofa','bed','chair','table','TV_cabinet','wardrobe','cabinet','gas_stove','sink','refrigerator',
     'airconditioner','bath','bath_tub','washing_machine','squat_toilet','urinal','toilet','stairs',
     'elevator','escalator','row_chairs','parking_spot','wall','curtain_wall','railing'),1))
+CAD_V2_TO_V1 = {0:0,3:1,4:2,5:3,6:4,7:5,8:6,9:7,10:8,11:9,12:10,13:11,
+    14:12,15:13,16:14,17:15,18:16,19:17,20:20,21:21,22:18,23:19,24:22,25:23,
+    26:24,27:25,28:26,29:27,30:28,31:29,32:30,33:35,34:31,35:32,1:33,2:34}
 BOX = {'type': 'array', 'minItems': 4, 'maxItems': 4,
        'items': {'type': 'number', 'minimum': 0, 'maximum': 1000}}
 ANSWER_SCHEMA = {
@@ -563,11 +566,12 @@ def cad_objects(raw, image_size):
         semantic=values.get('semantic-id',values.get('semanticId'))
         if semantic is None:
             continue
-        cls=int(semantic)
-        if cls in (-1,0):
+        raw_class=int(semantic)
+        if raw_class in (-1,0):
             continue
-        if cls not in CAD_CLASSES:
+        if raw_class not in CAD_V2_TO_V1:
             raise ValueError('Unknown publisher semantic ID')
+        cls=CAD_V2_TO_V1[raw_class]
         if cls>30:
             continue  # stuff is not a countable instance
         instance=int(values.get('instance-id',values.get('instanceId',-1)))
@@ -595,7 +599,8 @@ def cad_objects(raw, image_size):
               'id':f'{cls}:{instance}','semantic_id':cls,'instance_id':instance}
              for (cls,instance),bounds in sorted(grouped.items())]
     return objects,{'viewBox':view,'image_size':list(image_size),'analytic_svg_bounds':True,
-                    'clipped_to_source_viewport':True,'stroke_included':True}
+                    'clipped_to_source_viewport':True,'stroke_included':True,
+                    'semantic_mapping':'authors_FloorPlanCAD_v2_to_v1_RemapDict'}
 
 
 def build_cad(archive, root, writer, exclusions):
