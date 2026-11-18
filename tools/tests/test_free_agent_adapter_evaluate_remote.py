@@ -305,6 +305,23 @@ def test_v3_visual_missing_public_label_classes_are_reported_not_fabricated(tmp_
     assert 'DO_NOT_COPY_HIDDEN_TARGET' not in (packet_root / 'selected-inputs.json').read_text()
 
 
+@pytest.mark.parametrize('source_id,slot,kind', [
+    ('owned-family-08-courtyard-v0000-visual-04', 'visual-04', 'visual_number'),
+    ('owned-family-09-cross-v0000-visual-02', 'visual-02', 'visual_area'),
+    ('owned-family-08-courtyard-v0000-visual-00', 'visual-00', 'visual_number'),
+    ('owned-family-08-courtyard-v0000-visual-01', 'visual-01', 'visual_label'),
+    ('owned-family-09-cross-v0000-visual-07', 'visual-07', 'visual_symbol'),
+    ('legacy-owned-v0000-visual-4', 'visual-04', 'visual_number'),
+])
+def test_v3_visual_descriptor_accepts_actual_zero_padded_owned_source_ids(source_id, slot, kind):
+    assert evaluate.diagnostic_descriptor('vision', {'id': source_id}) == {'slot': slot, 'class': kind}
+
+
+@pytest.mark.parametrize('suffix', ['08', '008', '004', '99', '-1', '04-extra'])
+def test_v3_visual_descriptor_refuses_out_of_range_or_ambiguous_source_indices(suffix):
+    assert evaluate.diagnostic_descriptor('vision', {'id': 'owned-family-08-courtyard-v0000-visual-' + suffix}) is None
+
+
 def test_v3_balanced_public_selection_does_not_depend_on_projection_answers(tmp_path, monkeypatch):
     root, manifest_path, _ = diagnostic_fixture(tmp_path, monkeypatch)
     first, selected = evaluate.select_diagnostic_inputs('router', root, manifest_path)

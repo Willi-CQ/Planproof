@@ -46,7 +46,9 @@ def diagnostic_descriptor(task, row):
     if task == 'router':
         match = re.search(r'-q([0-7])$', row['id'])
         return {'slot': f'q{match[1]}', 'class': DIAGNOSTIC_POLICY['router'][int(match[1])][1]} if match else None
-    match = re.search(r'-visual-([0-7])$', row['id'])
+    # The owned generator uses zero-padded00..07; retain the early single-digit
+    # fixture spelling without accepting out-of-range or extra-padded indices.
+    match = re.search(r'-visual-(0?[0-7])$', row['id'])
     if match:
         return {'slot': f'visual-{int(match[1]):02d}', 'class': ('visual_number', 'visual_label', 'visual_area', 'visual_symbol')[int(match[1]) % 4]}
     match = re.search(r'-inventory-([01])-(window|door|toilet)$', row['id'])
