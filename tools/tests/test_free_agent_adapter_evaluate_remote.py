@@ -1,6 +1,5 @@
 """Remote CPU fixtures only: no model load, optimizer, inference or rendering."""
 import json
-from pathlib import Path
 from contextlib import nullcontext
 from types import SimpleNamespace
 import sys
