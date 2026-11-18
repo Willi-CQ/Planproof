@@ -885,6 +885,8 @@ def build(args):
     try:
         resplan=build_resplan(args.resplan_archive,out,writer,exclusions)
         cad=build_cad(args.cad_archive,out,writer,exclusions) if args.cad_archive else {'status':'not_requested'}
+        if args.cad_archive and sum(cad['admitted_by_split'].values())<1000:
+            raise ValueError('Too few official CAD drawings admitted; investigate parser/quarantine before publishing')
     finally:
         writer.close()
     routing_dedup=deduplicate_router(out,writer.counts)
