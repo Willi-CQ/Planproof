@@ -21,6 +21,7 @@ import time
 
 from tools import free_agent_environment as environment
 from tools import free_agent_train as training
+from tools import free_agent_prompt_contract as prompting
 from tools.free_agent_remote import digest, dump, remote_guard
 
 DATA_MANIFEST_SHA256 = 'dec0a911f1a220f58943c503716d15e55ac9654ae55b6100875a114e5658d914'
@@ -71,11 +72,29 @@ def public_row(row, task):
     return row
 
 
-def prepare_packet(task, data_root, manifest_path, out):
+def prepare_packet(task, data_root, manifest_path, out, *, schema_conditioned=False, context_tokens=None):
     manifest = pinned_manifest(manifest_path)
     rows, selected = training.select_probe_inputs(task, data_root, manifest_path)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
+    conditioning = None
+    if schema_conditioned:
+        contract_path = environment.safe_file(data_root, manifest['tool_contract_path'])
+        if digest(contract_path) != manifest['files'].get(manifest['tool_contract_path']):
+            raise ValueError('Global tool contract differs from the frozen manifest')
+        public = prompting.public_conditioning_contract(task, read(contract_path))
+        dump(out / 'public-contract.json', public)
+        cap = context_tokens if context_tokens is not None else 1024 if task == 'router' else 1536
+        if type(cap) is not int or not 1 <= cap <= 4096:
+            raise ValueError('Explicit conditioned context cap must be in 1..4096; no truncation fallback')
+        conditioning = {'protocol': prompting.PROTOCOL, 'conditioning_sha256': public['conditioning_sha256'],
+                        'public_schema_path': 'public-contract.json', 'public_schema_sha256': digest(out / 'public-contract.json'),
+                        'source_tool_contract_sha256': digest(contract_path), 'context_tokens_max': cap}
+        for row in rows:
+            key = 'prompt' if task == 'router' else 'messages'
+            row[key] = prompting.condition_public_turns(task, row[key], public)
+    elif context_tokens is not None:
+        raise ValueError('Raw V1 context limits cannot be changed by conditioned protocol options')
     images = {}
     for row in rows:
         public_row(row, task)
@@ -96,6 +115,8 @@ def prepare_packet(task, data_root, manifest_path, out):
               'split_counts': dict(Counter(row['split'] for row in rows)),
               'label_kind': 'executable_synthetic_gold', 'not_stoa': True,
               'gold_targets_in_packet': False, 'qualified': False}
+    if conditioning is not None:
+        packet.update(schema='planproof-adapter-eval-input-v2', conditioning=conditioning)
     dump(out / 'input-packet.json', packet)
     return packet
 
@@ -105,7 +126,10 @@ def verify_packet(root, task):
     packet = read(root / 'input-packet.json')
     packet_keys = {'schema', 'task', 'data_manifest_sha256', 'selection_sha256', 'files', 'requested_cases',
                    'selected_cases', 'actual_groups', 'split_counts', 'label_kind', 'not_stoa', 'gold_targets_in_packet', 'qualified'}
-    if (packet.get('schema') != 'planproof-adapter-eval-input-v1' or packet.get('task') != task
+    conditioned = packet.get('schema') == 'planproof-adapter-eval-input-v2'
+    if conditioned:
+        packet_keys.add('conditioning')
+    if (packet.get('schema') not in ('planproof-adapter-eval-input-v1', 'planproof-adapter-eval-input-v2') or packet.get('task') != task
             or set(packet) != packet_keys
             or packet.get('data_manifest_sha256') != DATA_MANIFEST_SHA256 or packet.get('not_stoa') is not True
             or packet.get('gold_targets_in_packet') is not False or packet.get('requested_cases') != 4
@@ -123,6 +147,24 @@ def verify_packet(root, task):
         raise ValueError('Fixed held-out selection changed or has duplicate inputs')
     for row in rows:
         public_row(row, task)
+    if conditioned:
+        conditioning = packet['conditioning']
+        expected_keys = {'protocol', 'conditioning_sha256', 'public_schema_path', 'public_schema_sha256',
+                         'source_tool_contract_sha256', 'context_tokens_max'}
+        if (set(conditioning) != expected_keys or conditioning['protocol'] != prompting.PROTOCOL
+                or conditioning['public_schema_path'] != 'public-contract.json'
+                or digest(root / 'public-contract.json') != conditioning['public_schema_sha256']
+                or not re.fullmatch('[0-9a-f]{64}', str(conditioning['source_tool_contract_sha256']))
+                or type(conditioning['context_tokens_max']) is not int or not 1 <= conditioning['context_tokens_max'] <= 4096):
+            raise ValueError('Conditioned public schema asset or declared context cap changed')
+        public = read(root / 'public-contract.json')
+        prompting.validate_public_contract(task, public)
+        if public['conditioning_sha256'] != conditioning['conditioning_sha256']:
+            raise ValueError('Conditioning identity differs from the global public schema')
+        for row in rows:
+            key = 'prompt' if task == 'router' else 'messages'
+            if prompting.condition_public_turns(task, row[key], public) != row[key]:
+                raise ValueError('A conditioned input lacks its identical global output contract')
     groups = Counter(row['group_id'] for row in rows)
     split_counts = dict(Counter(row['split'] for row in rows))
     if (max(groups.values()) > 2 or any(value > 2 for value in split_counts.values())
@@ -137,7 +179,8 @@ def verify_packet(root, task):
         if not relative.endswith('.png') or digest(environment.safe_file(root, relative)) != sha:
             raise ValueError('Held-out source image changed')
     present = {path.relative_to(root).as_posix() for path in root.rglob('*') if path.is_file()}
-    if present != expected_images | {'selected-inputs.json', 'input-packet.json'}:
+    public_assets = {'public-contract.json'} if conditioned else set()
+    if present != expected_images | {'selected-inputs.json', 'input-packet.json'} | public_assets:
         raise ValueError('Answer-blind packet contains undeclared files')
     return packet, selected
 
@@ -252,7 +295,7 @@ def load_model(task, model_root, adapter_root):
     return model, processor
 
 
-def generate_one(model, processor, task, row, mode, packet_root, seconds):
+def generate_one(model, processor, task, row, mode, packet_root, seconds, *, context_tokens_max=None):
     import torch
     from transformers import LogitsProcessor
     class FiniteScores(LogitsProcessor):
@@ -271,7 +314,10 @@ def generate_one(model, processor, task, row, mode, packet_root, seconds):
             batch = processor.apply_chat_template(messages, tokenize=True, add_generation_prompt=True,
                                                   enable_thinking=False, return_dict=True, return_tensors='pt')
     input_tokens = int(batch['input_ids'].shape[-1])
-    if input_tokens > (1024 if task == 'router' else 1536):
+    cap = context_tokens_max if context_tokens_max is not None else 1024 if task == 'router' else 1536
+    if type(cap) is not int or not 1 <= cap <= 4096:
+        raise ValueError('Invalid predeclared source context limit')
+    if input_tokens > cap:
         raise ValueError('Source-only held-out prompt exceeds its frozen context cap')
     batch = {key: value.to('cuda:0') for key, value in batch.items()}
     tokenizer = processor.tokenizer if hasattr(processor, 'tokenizer') else processor
@@ -310,7 +356,8 @@ def predict_pairs(task, packet_root, out, model, processor, *, generate=generate
                 try:
                     remaining = GENERATION_SECONDS - 5 - (before - started)
                     if not stopped and remaining >= 2:
-                        record.update(generate(model, processor, task, item, mode, packet_root, min(remaining - 1, CASE_SECONDS)))
+                        kwargs = {'context_tokens_max': packet['conditioning']['context_tokens_max']} if 'conditioning' in packet else {}
+                        record.update(generate(model, processor, task, item, mode, packet_root, min(remaining - 1, CASE_SECONDS), **kwargs))
                 except training.ProbeExpired:
                     stopped = True
                     record.update(status='timed_out', error_type='ProbeExpired')
@@ -363,6 +410,18 @@ def score_closed(task, data_root, manifest_path, packet_root, out):
         raise ValueError('Prediction bytes changed after closure')
     _, declared = training.select_probe_inputs(task, data_root, manifest_path)
     declared['scope'] = 'Predeclared owned component development probe; no independent qualification'
+    if 'conditioning' in packet:
+        manifest = read(manifest_path)
+        contract_path = environment.safe_file(data_root, manifest['tool_contract_path'])
+        if (digest(contract_path) != manifest['files'].get(manifest['tool_contract_path'])
+                or digest(contract_path) != packet['conditioning']['source_tool_contract_sha256']):
+            raise ValueError('Conditioned source global schema differs from the frozen corpus')
+        public = prompting.public_conditioning_contract(task, read(contract_path))
+        if public != read(Path(packet_root) / 'public-contract.json'):
+            raise ValueError('Public output contract differs from its original global schema')
+        for row in declared['inputs']:
+            key = 'prompt' if task == 'router' else 'messages'
+            row[key] = prompting.condition_public_turns(task, row[key], public)
     if declared != selection:
         raise ValueError('Closed inputs differ from the original fixed held-out selector')
     rows = [json.loads(line) for line in (out / 'predictions.jsonl').read_text().splitlines()]
@@ -377,6 +436,9 @@ def score_closed(task, data_root, manifest_path, packet_root, out):
     scores.update(adapter_admission=read(out / 'adapter-admission.json'),
                   actual_groups=packet['actual_groups'], paired_cases=packet['selected_cases'],
                   selection_deficit=4 - packet['selected_cases'], end_to_end_accuracy=None, qualified=False)
+    if 'conditioning' in packet:
+        scores.update(prompt_protocol=prompting.PROTOCOL, conditioning_sha256=packet['conditioning']['conditioning_sha256'],
+                      comparison_scope='Same existing adapters, same fixed cases, new global-schema prompt protocol; not a training-effect comparison')
     dump(out / 'scores.json', scores)
     return scores
 
@@ -395,14 +457,19 @@ def main(argv=None):
     parser.add_argument('--adapter-root', type=Path)
     parser.add_argument('--training-receipt', type=Path)
     parser.add_argument('--environment-lock', type=Path)
+    parser.add_argument('--schema-conditioned', action='store_true', help='Prepare explicit V2 global-schema-conditioned inputs; preserve raw V1 by default')
+    parser.add_argument('--context-tokens', type=int, help='Explicit V2 context limit after source-only CPU token admission; never truncate')
     args = parser.parse_args(argv)
     remote_guard()
+    if args.stage != 'prepare-inputs' and (args.schema_conditioned or args.context_tokens is not None):
+        parser.error('Conditioning and context options belong only to explicit V2 input preparation')
     if Path('/kaggle/working').resolve() not in args.out.resolve().parents:
         raise ValueError('Outputs must stay in private remote working storage')
     if args.stage in ('prepare-inputs', 'score') and (args.data_root is None or args.manifest is None):
         parser.error('Input preparation and closed scoring require --data-root and --manifest')
     if args.stage == 'prepare-inputs':
-        prepare_packet(args.task, args.data_root, args.manifest, args.out)
+        prepare_packet(args.task, args.data_root, args.manifest, args.out,
+                       schema_conditioned=args.schema_conditioned, context_tokens=args.context_tokens)
     elif args.stage == 'score':
         if args.packet_root is None or args.packet_sha256 is None:
             parser.error('Scoring requires the closed input packet')

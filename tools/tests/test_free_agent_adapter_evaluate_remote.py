@@ -117,7 +117,9 @@ def owned_fixture(tmp_path, monkeypatch, task='router'):
         files[relative] = evaluate.digest(path)
     contract = {'tools': {}, 'router_target_schema': {'type': 'object', 'required': list(TARGET),
                  'properties': {key: {'type': 'array' if key == 'steps' else 'string'} for key in TARGET},
-                 'additionalProperties': False}}
+                 'additionalProperties': False},
+                'vision_target_schema': {'oneOf': [{'type': 'object', 'properties': {'kind': {'const': 'source_observation'}}},
+                                                 {'type': 'object', 'properties': {'kind': {'const': 'local_inventory'}}}]}}
     evaluate.dump(root / 'tool-contract.json', contract)
     files['tool-contract.json'] = evaluate.digest(root / 'tool-contract.json')
     manifest = root / 'manifest.json'
@@ -175,6 +177,64 @@ def test_packet_is_fixed_four_inputs_two_groups_and_contains_no_targets_or_assis
     assert set(packet['files']) == {name for row in selected['inputs'] for name in row.get('images', [])}
 
 
+@pytest.mark.parametrize('task', ['router', 'vision'])
+def test_v2_conditioning_keeps_raw_packets_and_fixed_case_selection_immutable(tmp_path, monkeypatch, task):
+    root, manifest, raw = owned_fixture(tmp_path, monkeypatch, task)
+    raw_sha = evaluate.digest(raw / 'input-packet.json')
+    raw_selection_sha = evaluate.digest(raw / 'selected-inputs.json')
+    old_packet, old_inputs = evaluate.verify_packet(raw, task)
+    conditioned = tmp_path / 'conditioned'
+    evaluate.prepare_packet(task, root, manifest, conditioned, schema_conditioned=True, context_tokens=2048)
+    packet, selected = evaluate.verify_packet(conditioned, task)
+    assert packet['schema'] == 'planproof-adapter-eval-input-v2'
+    assert packet['conditioning']['context_tokens_max'] == 2048
+    assert packet['files'] == old_packet['files']
+    assert [row['id'] for row in selected['inputs']] == [row['id'] for row in old_inputs['inputs']]
+    assert packet['actual_groups'] == 2 and packet['selected_cases'] == 4
+    assert evaluate.digest(raw / 'input-packet.json') == raw_sha
+    assert evaluate.digest(raw / 'selected-inputs.json') == raw_selection_sha
+    assert 'ORACLE_VALUE_NEVER_IN_PACKET' not in (conditioned / 'selected-inputs.json').read_text()
+    public = evaluate.read(conditioned / 'public-contract.json')
+    assert packet['conditioning']['conditioning_sha256'] == public['conditioning_sha256']
+    key = 'prompt' if task == 'router' else 'messages'
+    assert all(public['conditioning_sha256'] in row[key][0]['content'] for row in selected['inputs'])
+
+
+def test_v2_packet_refuses_schema_asset_tampering_and_missing_conditioning(tmp_path, monkeypatch):
+    root, manifest, _ = owned_fixture(tmp_path, monkeypatch)
+    packet_root = tmp_path / 'conditioned'
+    evaluate.prepare_packet('router', root, manifest, packet_root, schema_conditioned=True)
+    (packet_root / 'public-contract.json').write_text('{}')
+    with pytest.raises(ValueError):
+        evaluate.verify_packet(packet_root, 'router')
+
+
+def test_v2_public_conditioning_is_independent_of_perturbed_actual_projection_targets(tmp_path, monkeypatch):
+    root, manifest_path, _ = owned_fixture(tmp_path, monkeypatch)
+    first = tmp_path / 'first-conditioned'
+    evaluate.prepare_packet('router', root, manifest_path, first, schema_conditioned=True)
+    manifest = evaluate.read(manifest_path)
+    for split in evaluate.SPLITS:
+        relative = f'router/{split}.jsonl'
+        path = root / relative
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        for row in rows:
+            row['target'] = {'secret_answer': 'PERTURBED_ORACLE_NEVER_TRANSMITTED'}
+            row['completion'] = [{'role': 'assistant', 'content': 'PERTURBED_ASSISTANT_NEVER_TRANSMITTED'}]
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        manifest['files'][relative] = evaluate.digest(path)
+    evaluate.dump(manifest_path, manifest)
+    monkeypatch.setattr(evaluate, 'DATA_MANIFEST_SHA256', evaluate.digest(manifest_path))
+    second = tmp_path / 'second-conditioned'
+    evaluate.prepare_packet('router', root, manifest_path, second, schema_conditioned=True)
+    assert evaluate.read(first / 'public-contract.json') == evaluate.read(second / 'public-contract.json')
+    left = evaluate.read(first / 'selected-inputs.json')['inputs']
+    right = evaluate.read(second / 'selected-inputs.json')['inputs']
+    assert left == right
+    assert 'PERTURBED_ORACLE' not in (second / 'selected-inputs.json').read_text()
+    assert 'PERTURBED_ASSISTANT' not in (second / 'selected-inputs.json').read_text()
+
+
 @pytest.mark.parametrize('mutation', ['assistant', 'gold_field', 'train_split', 'extra_file', 'image_bytes'])
 def test_packet_rejects_hidden_gold_changed_sources_and_undeclared_inputs(tmp_path, monkeypatch, mutation):
     _, _, packet_root = owned_fixture(tmp_path, monkeypatch, 'vision')
@@ -230,15 +290,21 @@ def test_capsule_rejects_tamper_and_untrained_or_unproven_adapter(tmp_path, monk
         evaluate.verify_capsule('router', adapter, report_path, model, lock)
 
 
-def predict_fixture(tmp_path, monkeypatch, fail=False):
+def predict_fixture(tmp_path, monkeypatch, fail=False, schema_conditioned=False):
     root, manifest, packet = owned_fixture(tmp_path, monkeypatch)
+    if schema_conditioned:
+        packet = tmp_path / 'conditioned'
+        evaluate.prepare_packet('router', root, manifest, packet, schema_conditioned=True, context_tokens=2048)
     out = tmp_path / 'predictions'
     out.mkdir()
     evaluate.dump(out / 'adapter-admission.json', {'fixture_only': True})
     calls = []
-    def generate(model, processor, task, row, mode, packet_root, seconds):
+    def generate(model, processor, task, row, mode, packet_root, seconds, **kwargs):
         assert seconds <= 14 and task == 'router'
         assert not (out / 'scores.json').exists()
+        if schema_conditioned:
+            assert kwargs == {'context_tokens_max': 2048}
+            assert evaluate.prompting.MARKER in row['prompt'][0]['content']
         calls.append((row['id'], mode))
         if fail and len(calls) == 1:
             raise RuntimeError('Explicit fixture generation failure')
@@ -262,6 +328,15 @@ def test_predictions_close_before_real_shared_grader_and_all_failed_attempts_rem
     assert result['aggregate']['adapter']['exact_targets'] == 4
     assert result['actual_groups'] == 2 and result['qualified'] is False
     assert result['end_to_end_accuracy'] is None
+
+
+def test_schema_conditioned_pairs_share_exact_public_prompt_and_grade_without_relaxation(tmp_path, monkeypatch):
+    root, manifest, packet, out = predict_fixture(tmp_path, monkeypatch, schema_conditioned=True)
+    scores = evaluate.score_closed('router', root, manifest, packet, out)
+    assert scores['prompt_protocol'] == evaluate.prompting.PROTOCOL
+    assert scores['aggregate']['base']['exact_targets'] == scores['aggregate']['adapter']['exact_targets'] == 4
+    assert scores['qualified'] is False and scores['end_to_end_accuracy'] is None
+    assert 'not a training-effect comparison' in scores['comparison_scope']
 
 
 def test_fatal_generation_closes_all_eight_paired_attempts_without_retry(tmp_path, monkeypatch):
