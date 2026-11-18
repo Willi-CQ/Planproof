@@ -37,6 +37,89 @@ def fixture_retry_ledgers(tmp_path, monkeypatch):
     return path, original
 
 
+def fixture_completed_retry(tmp_path, monkeypatch):
+    repair, original = fixture_retry_ledgers(tmp_path, monkeypatch)
+    retry = remote.initial_ledger({'free_quota_verified': True, 'other_development_device_seconds': 10656,
+                                  'quota_observed_at': '2026-11-17T23:36:56+00:00'}, profile='retry30',
+                                 prior_training_ledger=repair, original_training_ledger=original)
+    retry['attempts'] = [{'id': f'{task}-pilot', 'task': task, 'status': 'completed', 'execution_profile': 'retry30',
+                         'reserved_device_seconds': 1800, 'allocated_gpus': 2, 'elapsed_wall_seconds': 400,
+                         'receipt': {'global_step': 7 if task == 'router' else 9}} for task in remote.TASKS]
+    path = tmp_path / 'retry-completed.json'
+    remote.dump(path, retry)
+    monkeypatch.setattr(remote, 'SCHEMAFULL_PRIOR_LEDGER_SHA256', remote.digest(path))
+    return path, repair, original
+
+
+def test_schemafull_reserves_one_job_peer_and_evaluation_without_double_charging_history(tmp_path, monkeypatch):
+    retry, repair, original = fixture_completed_retry(tmp_path, monkeypatch)
+    attestation = remote.quota_attestation(datetime.now(timezone.utc).isoformat(), 14000,
+                                          profile='schemafull', other_open_seconds=10200)
+    ledger = remote.initial_ledger(attestation, profile='schemafull', task='vision', prior_training_ledger=retry,
+                                   repair_training_ledger=repair, original_training_ledger=original, other_open_seconds=10200)
+    assert ledger['development_device_seconds_max'] == 43200 and ledger['reserved_final_device_seconds'] == 7200
+    assert len(ledger['history']['attempts']) == 6 and ledger['history']['reserved_device_seconds'] == 15600
+    assert ledger['accounting']['closed_actual_device_seconds'] + ledger['accounting']['other_open_reserved_device_seconds'] + ledger['training_device_seconds_max'] == 30800
+    limits = remote.profile_limits('schemafull')
+    assert limits['setup'] + limits['child'] + remote.FINALIZE_SECONDS == limits['soft']
+    assert limits['hard'] == 3300 and limits['reservation'] == 6600
+    with pytest.raises(ValueError):
+        remote.quota_attestation(datetime.now(timezone.utc).isoformat(), 30000, profile='schemafull', other_open_seconds=10200)
+    with pytest.raises(ValueError):
+        remote.initial_ledger(attestation, profile='schemafull', prior_training_ledger=retry,
+                              repair_training_ledger=repair, original_training_ledger=original, other_open_seconds=10200)
+
+
+def test_schemafull_single_task_wrapper_uses_real_driver_reservation_and_preserves_raw_lineage(tmp_path, monkeypatch):
+    from tools import free_agent_train as train
+    retry, repair, original = fixture_completed_retry(tmp_path, monkeypatch)
+    monkeypatch.setattr(train, 'SCHEMAFULL_PRIOR_LEDGER_SHA256', remote.digest(retry))
+    monkeypatch.setattr(train, 'RETRY30_PRIOR_LEDGER_SHA256', remote.digest(repair))
+    monkeypatch.setattr(train, 'REPAIR40_PRIOR_LEDGER_SHA256', remote.digest(original))
+    monkeypatch.setenv(remote.PROFILE_ENV, 'schemafull')
+    inputs = fixture_inputs(tmp_path)
+    for task, proof_path in inputs[3].items():
+        proof = json.loads(proof_path.read_text())
+        proof['execution_profile'] = 'schemafull'
+        proof['binding']['configuration_sha256'] = train.identity(train.config(task))
+        remote.dump(proof_path, proof)
+    out = tmp_path / 'single-result'
+    out.mkdir()
+    monkeypatch.setattr(remote, 'guard', lambda: None)
+    monkeypatch.setattr(remote, 'private_output', lambda unused: out)
+    monkeypatch.setattr(remote, 'discover_inputs', lambda: inputs)
+    monkeypatch.setattr(remote, 'gpu_snapshot', lambda: ['Tesla T4 fixture'] * 2)
+    monkeypatch.setattr(remote, 'verify_wheelhouse', lambda unused: {'synthetic_fixture': True})
+    monkeypatch.setattr(remote, 'python311', lambda unused: Path('/fixture/python311'))
+    launched = []
+    def fake_command(args, log, **kwargs):
+        args = list(map(str, args))
+        log.write_text('Synthetic orchestration fixture, no model process executed')
+        if '--task' in args:
+            task = args[args.index('--task') + 1]
+            launched.append(task)
+            assert task == 'router' and kwargs['timeout'] <= 3000
+            ledger = Path(args[args.index('--quota-ledger') + 1])
+            attempt = train.reserve_attempt(ledger, task, '8' * 64, 2)
+            train.finish_attempt(ledger, attempt['id'], 'completed', 100, {'global_step': 2})
+            destination = Path(args[args.index('--out') + 1])
+            remote.dump(destination / 'training-receipt.json', {'task': task, 'status': 'completed',
+                        'global_step': 2, 'training_started': True, 'synthetic_fixture_only': True})
+        return {'returncode': 0, 'seconds': 0}
+    monkeypatch.setattr(remote, 'command', fake_command)
+    receipt = remote.train_both(out, execution_profile='schemafull', task='router', closed_actual_device_seconds=14000,
+                                other_open_device_seconds=10200, quota_observed_at=datetime.now(timezone.utc).isoformat(),
+                                prior_training_ledger=retry, repair_training_ledger=repair, original_training_ledger=original)
+    assert launched == ['router'] and receipt['status'] == 'completed_task'
+    assert receipt['historical_attempts_retained'] == 6 and receipt['combined_development_reserved_device_seconds'] == 30800
+    for name, source in (('prior-retry-ledger.json', retry), ('prior-repair-ledger.json', repair), ('prior-training-ledger.json', original)):
+        assert (out / name).read_bytes() == source.read_bytes()
+    ledger = json.loads((out / 'quota-ledger.json').read_text())
+    assert len(ledger['attempts']) == 1 and len(ledger['history']['attempts']) == 6
+    with pytest.raises(ValueError, match='single declared task'):
+        train.reserve_attempt(out / 'quota-ledger.json', 'vision', '9' * 64, 2)
+
+
 def fixture_inputs(tmp_path):
     data, wheels = tmp_path / 'data', tmp_path / 'wheels'
     data.mkdir()

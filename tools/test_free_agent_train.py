@@ -528,6 +528,106 @@ def test_retry30_real_cpu_amp_state_api_preserves_nondefault_resume(monkeypatch)
         train.configure_amp_initial_scale(disabled, train.config("router"))
 
 
+def test_schemafull_conditions_only_global_source_turns_without_gold_or_double_injection(tmp_path, monkeypatch):
+    _, _, manifest = dataset_fixture(tmp_path)
+    rows, original_admission = train.admit_data("router", tmp_path, manifest)
+    original = deepcopy(rows)
+    unchanged, metadata = train.condition_source_rows("router", rows, tmp_path, manifest, train.config("router"))
+    assert unchanged is rows and metadata is None
+    monkeypatch.setenv("PLANPROOF_TRAIN_EXECUTION_PROFILE", "schemafull")
+    cfg = train.config("router")
+    conditioned, admission = train.admit_training_data("router", tmp_path, manifest, cfg)
+    assert rows == original and conditioned[0]["completion"] == original[0]["completion"]
+    assert conditioned[0]["target"] == original[0]["target"]
+    assert "PLANPROOF_PUBLIC_OUTPUT_CONTRACT_V2" in conditioned[0]["prompt"][0]["content"]
+    assert all(turn["role"] != "assistant" for turn in conditioned[0]["prompt"])
+    twice, repeat = train.condition_source_rows("router", conditioned, tmp_path, manifest, cfg)
+    assert twice == conditioned and repeat == admission["public_schema_conditioning"]
+    assert admission["manifest_sha256"] == original_admission["manifest_sha256"]
+    assert admission["public_schema_conditioning"]["conditioned_examples"] == len(rows)
+    changed_gold = deepcopy(conditioned)
+    changed_gold[0]["completion"][0]["content"] = "GOLD_ONLY_SENTINEL"
+    changed_gold[0]["target"] = {"GOLD_ONLY_SENTINEL": True}
+    _, after = train.condition_source_rows("router", changed_gold, tmp_path, manifest, cfg)
+    assert after["conditioned_public_inputs_sha256"] == repeat["conditioned_public_inputs_sha256"]
+
+
+def test_schemafull_vision_preserves_assistant_target_bytes_and_conditions_heldout_without_assistant(tmp_path, monkeypatch):
+    _, _, manifest = dataset_fixture(tmp_path, "vision")
+    rows, _ = train.admit_data("vision", tmp_path, manifest)
+    original = deepcopy(rows)
+    monkeypatch.setenv("PLANPROOF_TRAIN_EXECUTION_PROFILE", "schemafull")
+    conditioned, admission = train.admit_training_data("vision", tmp_path, manifest, train.config("vision"))
+    assert rows == original
+    assert conditioned[0]["messages"][-1] == original[0]["messages"][-1]
+    assert conditioned[0]["messages"][0]["role"] == "system"
+    public = deepcopy(original)
+    for row in public:
+        row["messages"] = [turn for turn in row["messages"] if turn["role"] != "assistant"]
+        row.pop("target", None)
+    heldout, binding = train.condition_source_rows("vision", public, tmp_path, manifest, train.config("vision"))
+    assert all(turn["role"] != "assistant" for turn in heldout[0]["messages"])
+    assert heldout[0]["messages"] == conditioned[0]["messages"][:-1]
+    assert binding["conditioning_sha256"] == admission["public_schema_conditioning"]["conditioning_sha256"]
+
+
+def schemafull_ledger_fixture(tmp_path, monkeypatch):
+    path, repair_source, repair_bytes, original_bytes = retry_ledger_fixture(tmp_path, monkeypatch)
+    for task in ("router", "vision"):
+        attempt = train.reserve_attempt(path, task, ("e" if task == "router" else "f") * 64, 2)
+        train.finish_attempt(path, attempt["id"], "completed", 300, {"global_step": 7 if task == "router" else 9})
+    prior_bytes = path.read_bytes()
+    prior = train.read_json(path)
+    destination = tmp_path / "schemafull"
+    destination.mkdir()
+    (destination / "prior-training-ledger.json").write_bytes(original_bytes)
+    (destination / "prior-repair-ledger.json").write_bytes(repair_bytes)
+    retry = destination / "prior-retry-ledger.json"
+    retry.write_bytes(prior_bytes)
+    monkeypatch.setattr(train, "SCHEMAFULL_PRIOR_LEDGER_SHA256", train.environment.digest(retry))
+    monkeypatch.setenv("PLANPROOF_TRAIN_EXECUTION_PROFILE", "schemafull")
+    ledger = {**prior, "execution_profile": "schemafull", "task": "router", "training_device_seconds_max": 6600,
+              "development_device_seconds_max": 43200, "max_lifetime_attempts": 8, "max_attempts_per_task": 4,
+              "global_phase_max_attempts": 2, "other_development_device_seconds": 14000, "attempts": [],
+              "history": {"schema": "planproof-training-ledger-history-v3", "source_ledger_path": retry.name,
+                  "source_ledger_sha256": train.environment.digest(retry), "repair_ledger_path": repair_source.name,
+                  "repair_ledger_sha256": train.environment.digest(repair_source),
+                  "original_ledger_path": "prior-training-ledger.json", "original_ledger_sha256": train.REPAIR40_PRIOR_LEDGER_SHA256,
+                  "attempts": prior["history"]["attempts"] + prior["attempts"], "reserved_device_seconds": 15600},
+              "accounting": {"basis": "closed_actual_allocation", "closed_actual_device_seconds": 14000,
+                  "other_open_reserved_device_seconds": 10200, "historical_reserved_device_seconds": 15600,
+                  "released_unused_reservation": True, "historical_cost_already_in_global_actual": True,
+                  "authorization": "explicit_owner_overnight_schemafull", "owner_instruction": "Owned fixture overnight authorization",
+                  "attestation_source": "Synthetic fresh quota fixture; not a real observation"}}
+    result = destination / "quota-ledger.json"
+    train.environment.dump(result, ledger)
+    return result, retry, prior_bytes
+
+
+def test_schemafull_single_job_retains_six_rows_and_peer_reservations_once(tmp_path, monkeypatch):
+    path, retry, prior_bytes = schemafull_ledger_fixture(tmp_path, monkeypatch)
+    cfg = train.config("router")
+    assert cfg["development_device_seconds_max"] == 43200 and cfg["soft_training_seconds"] == 2700
+    assert cfg["job_wall_seconds"] == 2940 and cfg["allocation_wall_seconds"] == 3300
+    assert cfg["max_steps"] == 120 and train.config("vision")["max_steps"] == 60
+    assert cfg["max_tokens"] == 1152 and train.config("vision")["max_tokens"] == 1408
+    assert cfg["context_cap_evidence"]["maximum_observed_tokens"] == 1121
+    assert cfg["profile_limits"]["global_phase_max_attempts"] == 2
+    attempt = train.reserve_attempt(path, "router", "8" * 64, 2)
+    assert attempt["reserved_device_seconds"] == 6600
+    ledger = train.read_json(path)
+    assert len(ledger["history"]["attempts"]) == 6 and ledger["history"]["reserved_device_seconds"] == 15600
+    assert len(ledger["attempts"]) == 1 and retry.read_bytes() == prior_bytes
+    with pytest.raises(ValueError, match="single declared task"):
+        train.reserve_attempt(path, "vision", "9" * 64, 2)
+    with pytest.raises(ValueError, match="one admitted task"):
+        train.reserve_attempt(path, "router", "a9" * 32, 2)
+    ledger["accounting"]["other_open_reserved_device_seconds"] = 30000
+    train.environment.dump(path, ledger)
+    with pytest.raises(ValueError, match="twelve device-hours"):
+        train.reserve_attempt(path, "router", "a9" * 32, 2)
+
+
 def test_token_report_counts_entire_untruncated_distribution():
     assert train.token_distribution([]) == {"count": 0}
     report = train.token_distribution(list(range(1, 101)))
@@ -900,7 +1000,7 @@ def test_adapter_value_hash_detects_finite_change_and_preserves_earliest_resume_
         train.adapter_values_sha256(model)
 
 
-@pytest.mark.parametrize("profile", ["default", "retry30"])
+@pytest.mark.parametrize("profile", ["default", "retry30", "schemafull"])
 def test_actual_random_peft_sft_constructor_restores_fp32_without_optimizer_steps(monkeypatch, profile):
     pytest.importorskip("torch")
     pytest.importorskip("trl", minversion="1.15.0", reason="Actual pinned remote training environment required")
@@ -916,7 +1016,7 @@ def test_actual_random_peft_sft_constructor_restores_fp32_without_optimizer_step
     for case in report["cases"].values():
         assert case["global_step"] == 0 and case["optimizer_state_entries"] == 0
         assert case["dtype_audit"]["optimizer_parameter_admission"]["all_fp32"]
-    if profile == "retry30":
+    if profile in ("retry30", "schemafull"):
         assert quantized["amp_initial_scale_configuration"]["after"]["scale"] == 128
         resumed = report["cases"]["nonquantized_fp16_base"]["dtype_audit"]
         assert resumed["amp_initial_scale_configuration"]["stage"] == "resume_constructor"

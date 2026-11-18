@@ -34,6 +34,7 @@ PRIOR_LEDGER_SHA256 = '59a6eda4d93ddc0e2f02c8a013b85fb576fe05a5560ca59f13eb43aae
 RETRY30_PRIOR_LEDGER_SHA256 = '0d13a77346af3d856c1f5362de7ffcbebf6b35e6666a2558aa4035f475edc34e'
 RETRY30_AUTHORIZATION = 'explicit_owner_retry30_after_four_failed_attempts'
 RETRY30_CLOSED_ACTUAL_MIN = 10656
+SCHEMAFULL_PRIOR_LEDGER_SHA256 = 'dc72c4cb4d4f1eb48f78ee074e24bfc97bea0038047814b1cf47da8a94a97bb4'
 
 
 def profile_limits(profile='default'):
@@ -46,6 +47,9 @@ def profile_limits(profile='default'):
     if profile == 'retry30':
         return {'setup': 300, 'child': 720, 'soft': 1770, 'hard': 1800,
                 'reservation': 1800, 'training': 3600, 'historical': 12000}
+    if profile == 'schemafull':
+        return {'setup': 240, 'child': 3000, 'soft': 3270, 'hard': 3300,
+                'reservation': 6600, 'training': 6600, 'historical': 15600}
     raise ValueError('Unknown training execution profile')
 
 
@@ -56,11 +60,14 @@ def validate_profile(profile):
     return limits
 
 
-def quota_attestation(observed_at, other_seconds, *, now=None, profile='default'):
+def quota_attestation(observed_at, other_seconds, *, now=None, profile='default', other_open_seconds=0):
     limits = profile_limits(profile)
-    minimum = RETRY30_CLOSED_ACTUAL_MIN if profile == 'retry30' else 0
-    historical_charge = 0 if profile == 'retry30' else limits['historical']
-    if type(other_seconds) is not int or not minimum <= other_seconds <= 21600 - limits['training'] - historical_charge:
+    minimum = RETRY30_CLOSED_ACTUAL_MIN if profile in ('retry30', 'schemafull') else 0
+    historical_charge = 0 if profile in ('retry30', 'schemafull') else limits['historical']
+    maximum = 43200 if profile == 'schemafull' else 21600
+    if type(other_open_seconds) is not int or other_open_seconds < 0 or (profile != 'schemafull' and other_open_seconds):
+        raise ValueError('Other open reservations are exclusive to the explicit schemafull accounting phase')
+    if type(other_seconds) is not int or not minimum <= other_seconds <= maximum - limits['training'] - historical_charge - other_open_seconds:
         raise ValueError('Prior nontraining accounting must leave historical and new training reservations intact')
     try:
         observed = datetime.fromisoformat(observed_at.replace('Z', '+00:00'))
@@ -115,7 +122,7 @@ def verify_cpu_proofs(data, wheels, models, admissions, *, profile='default'):
         if admission.get('manifest_sha256') != digest(data / 'manifest.json'):
             raise ValueError('CPU admission refers to another owned data packet')
         binding = proof.get('binding', {})
-        if profile in ('repair40', 'retry30'):
+        if profile in ('repair40', 'retry30', 'schemafull'):
             from tools.free_agent_train import config, identity
             if proof.get('execution_profile') != profile or binding.get('configuration_sha256') != identity(config(task)):
                 raise ValueError('Training requires a fresh CPU admission for its exact execution profile')
@@ -195,10 +202,49 @@ def retry_accounting(closed_actual_seconds):
             'attestation_source': 'Fresh explicit root Kaggle quota upper bound includes all prior GPU allocation, training, nontraining and startup'}
 
 
-def initial_ledger(attestation, *, profile='default', prior_training_ledger=None, original_training_ledger=None):
+def schemafull_history(retry_path, repair_path, original_path):
+    if digest(retry_path) != SCHEMAFULL_PRIOR_LEDGER_SHA256:
+        raise ValueError('Completed pilot retry ledger bytes changed')
+    previous = retry_history(repair_path, original_path)
+    retry = json.loads(Path(retry_path).read_text(encoding='utf-8'))
+    rows = retry.get('attempts', [])
+    if (retry.get('schema') != 'planproof-training-ledger-v1' or retry.get('paid_spend_eur') != 0
+            or retry.get('execution_profile') != 'retry30' or retry.get('training_device_seconds_max') != 3600
+            or retry.get('development_device_seconds_max') != 21600 or retry.get('reserved_final_device_seconds') != 7200
+            or retry.get('max_lifetime_attempts') != 6 or retry.get('max_attempts_per_task') != 3
+            or retry.get('history') != previous or len(rows) != 2 or {row.get('task') for row in rows} != set(TASKS)
+            or any(row.get('status') != 'completed' or row.get('reserved_device_seconds') != 1800
+                   or row.get('execution_profile') != 'retry30' or row.get('allocated_gpus') != 2
+                   or type(row.get('receipt', {}).get('global_step')) is not int
+                   or row['receipt']['global_step'] < 2 for row in rows)):
+        raise ValueError('Schemafull must preserve both completed pilots and all earlier failures')
+    retained = previous['attempts'] + rows
+    if len({row.get('id') for row in retained}) != 6:
+        raise ValueError('The six historical attempt IDs must be unique')
+    return {'schema': 'planproof-training-ledger-history-v3', 'source_ledger_path': 'prior-retry-ledger.json',
+            'source_ledger_sha256': digest(retry_path), 'repair_ledger_path': 'prior-repair-ledger.json',
+            'repair_ledger_sha256': digest(repair_path), 'original_ledger_path': 'prior-training-ledger.json',
+            'original_ledger_sha256': digest(original_path), 'attempts': retained, 'reserved_device_seconds': 15600}
+
+
+def schemafull_accounting(closed_actual_seconds, other_open_seconds):
+    if (type(closed_actual_seconds) is not int or closed_actual_seconds < RETRY30_CLOSED_ACTUAL_MIN
+            or type(other_open_seconds) is not int or other_open_seconds < 0
+            or closed_actual_seconds + other_open_seconds + 6600 > 43200):
+        raise ValueError('Global closed actual plus this job and other open reservations exceeds twelve device-hours')
+    return {'basis': 'closed_actual_allocation', 'closed_actual_device_seconds': closed_actual_seconds,
+            'other_open_reserved_device_seconds': other_open_seconds, 'historical_reserved_device_seconds': 15600,
+            'released_unused_reservation': True, 'historical_cost_already_in_global_actual': True,
+            'owner_instruction': 'free hand over night surprise me with a good result',
+            'authorization': 'explicit_owner_overnight_schemafull',
+            'attestation_source': 'Fresh root Kaggle quota upper bound includes all past allocation/startup; other open jobs reserved separately'}
+
+
+def initial_ledger(attestation, *, profile='default', prior_training_ledger=None, original_training_ledger=None,
+                   repair_training_ledger=None, task=None, other_open_seconds=0):
     limits = profile_limits(profile)
     ledger = {'schema': 'planproof-training-ledger-v1', 'paid_spend_eur': 0,
-              'training_device_seconds_max': limits['training'], 'development_device_seconds_max': 21600,
+              'training_device_seconds_max': limits['training'], 'development_device_seconds_max': 43200 if profile == 'schemafull' else 21600,
               'reserved_final_device_seconds': 7200, 'attempts': [], **attestation}
     if profile == 'repair40':
         if prior_training_ledger is None or original_training_ledger is not None:
@@ -212,6 +258,13 @@ def initial_ledger(attestation, *, profile='default', prior_training_ledger=None
                       history=retry_history(prior_training_ledger, original_training_ledger),
                       max_lifetime_attempts=6, max_attempts_per_task=3,
                       accounting=retry_accounting(attestation.get('other_development_device_seconds')))
+    elif profile == 'schemafull':
+        if task not in TASKS or any(value is None for value in (prior_training_ledger, repair_training_ledger, original_training_ledger)):
+            raise ValueError('Schemafull requires one task and the complete three-generation raw ledger chain')
+        ledger.update(execution_profile=profile, task=task,
+                      history=schemafull_history(prior_training_ledger, repair_training_ledger, original_training_ledger),
+                      max_lifetime_attempts=8, max_attempts_per_task=4, global_phase_max_attempts=2,
+                      accounting=schemafull_accounting(attestation.get('other_development_device_seconds'), other_open_seconds))
     elif prior_training_ledger is not None or original_training_ledger is not None:
         raise ValueError('Historical ledger is only permitted for the explicit repair profile')
     return ledger
@@ -242,7 +295,8 @@ def retained_reservation(ledger_path, task, elapsed, status, proof_hash, *, prof
     ledger = json.loads(Path(ledger_path).read_text(encoding='utf-8'))
     limits = profile_limits(profile)
     if (ledger.get('schema') != 'planproof-training-ledger-v1' or ledger.get('paid_spend_eur') != 0
-            or ledger.get('training_device_seconds_max') != limits['training'] or ledger.get('development_device_seconds_max') != 21600
+            or ledger.get('training_device_seconds_max') != limits['training']
+            or ledger.get('development_device_seconds_max') != (43200 if profile == 'schemafull' else 21600)
             or ledger.get('reserved_final_device_seconds') != 7200):
         raise RuntimeError('Training ledger changed outside the frozen budget')
     if profile == 'repair40':
@@ -261,10 +315,20 @@ def retained_reservation(ledger_path, task, elapsed, status, proof_hash, *, prof
             raise RuntimeError('Retry training history changed or dropped its four failed reservations')
         if ledger.get('accounting') != retry_accounting(ledger.get('other_development_device_seconds')):
             raise RuntimeError('Retry closed actual accounting changed or omitted explicit authorization')
+    elif profile == 'schemafull':
+        parent = Path(ledger_path).parent
+        expected = schemafull_history(parent / 'prior-retry-ledger.json', parent / 'prior-repair-ledger.json', parent / 'prior-training-ledger.json')
+        if (ledger.get('execution_profile') != profile or ledger.get('history') != expected or ledger.get('task') != task
+                or ledger.get('max_lifetime_attempts') != 8 or ledger.get('max_attempts_per_task') != 4
+                or ledger.get('global_phase_max_attempts') != 2):
+            raise RuntimeError('Schemafull lineage, task or lifetime attempt scope changed')
+        accounting = ledger.get('accounting', {})
+        if accounting != schemafull_accounting(ledger.get('other_development_device_seconds'), accounting.get('other_open_reserved_device_seconds')):
+            raise RuntimeError('Global actual/open-reservation accounting changed')
     attempts = ledger['attempts']
     if (not isinstance(attempts, list) or any(not isinstance(item, dict)
             or item.get('reserved_device_seconds') != limits['reservation'] or item.get('allocated_gpus') != 2
-            or (profile in ('repair40', 'retry30') and item.get('execution_profile') != profile)
+            or (profile in ('repair40', 'retry30', 'schemafull') and item.get('execution_profile') != profile)
             or type(item.get('elapsed_wall_seconds')) not in (int, float)
             or not math.isfinite(item['elapsed_wall_seconds']) or item['elapsed_wall_seconds'] < 0 for item in attempts)):
         raise RuntimeError('Training stage reservation accounting is invalid')
@@ -279,7 +343,7 @@ def retained_reservation(ledger_path, task, elapsed, status, proof_hash, *, prof
                'allocated_gpus': 2, 'reserved_device_seconds': limits['reservation'], 'elapsed_wall_seconds': elapsed,
                'status': status, 'attempts_retained_regardless_success': True,
                'driver_admission_completed': False}
-        if profile in ('repair40', 'retry30'):
+        if profile in ('repair40', 'retry30', 'schemafull'):
             row['execution_profile'] = profile
         attempts.append(row)
     else:
@@ -291,9 +355,9 @@ def retained_reservation(ledger_path, task, elapsed, status, proof_hash, *, prof
             row['status'] = status
     row['observed_device_seconds'] = row['elapsed_wall_seconds'] * 2
     row['outer_command_status'] = status
-    if len(attempts) > 2 or any(item.get('task') not in TASKS for item in attempts) or len({item['task'] for item in attempts}) != len(attempts) or sum(item['reserved_device_seconds'] for item in attempts) > limits['training']:
+    if len(attempts) > (1 if profile == 'schemafull' else 2) or any(item.get('task') not in TASKS for item in attempts) or len({item['task'] for item in attempts}) != len(attempts) or sum(item['reserved_device_seconds'] for item in attempts) > limits['training']:
         raise RuntimeError('Serial training exceeded the frozen attempt/allocation budget')
-    if profile in ('repair40', 'retry30'):
+    if profile in ('repair40', 'retry30', 'schemafull'):
         lifetime = ledger['history']['attempts'] + attempts
         if len({item.get('id') for item in lifetime}) != len(lifetime):
             raise RuntimeError('Training lifetime attempt identities were reused')
@@ -316,10 +380,10 @@ def child_environment(*, profile='default'):
 
 def train_both(out, *, other_development_device_seconds=None, quota_observed_at,
                execution_profile='default', prior_training_ledger=None, original_training_ledger=None,
-               closed_actual_device_seconds=None):
+               closed_actual_device_seconds=None, repair_training_ledger=None, task=None, other_open_device_seconds=0):
     guard()
     limits = validate_profile(execution_profile)
-    if execution_profile == 'retry30':
+    if execution_profile in ('retry30', 'schemafull'):
         if other_development_device_seconds is not None or closed_actual_device_seconds is None:
             raise ValueError('Retry profile requires exclusively explicit closed actual allocation accounting')
         accounting_seconds = closed_actual_device_seconds
@@ -327,9 +391,19 @@ def train_both(out, *, other_development_device_seconds=None, quota_observed_at,
         if closed_actual_device_seconds is not None or other_development_device_seconds is None:
             raise ValueError('Original profiles require their original nontraining development accounting')
         accounting_seconds = other_development_device_seconds
-    attestation = quota_attestation(quota_observed_at, accounting_seconds, profile=execution_profile)
+    if execution_profile == 'schemafull':
+        if task not in TASKS:
+            raise ValueError('Schemafull runs exactly one explicit task per allocation')
+        stages = (task,)
+    else:
+        if task is not None or repair_training_ledger is not None or other_open_device_seconds:
+            raise ValueError('Task selection and additional lineage/open reservations are exclusive to schemafull')
+        stages = TASKS
+    attestation = quota_attestation(quota_observed_at, accounting_seconds, profile=execution_profile,
+                                    other_open_seconds=other_open_device_seconds)
     ledger = initial_ledger(attestation, profile=execution_profile, prior_training_ledger=prior_training_ledger,
-                            original_training_ledger=original_training_ledger)
+                            original_training_ledger=original_training_ledger, repair_training_ledger=repair_training_ledger,
+                            task=task, other_open_seconds=other_open_device_seconds)
     out = private_output(out)
     started = time.monotonic()
     ledger_path = out / 'quota-ledger.json'
@@ -343,6 +417,13 @@ def train_both(out, *, other_development_device_seconds=None, quota_observed_at,
         (out / 'prior-training-ledger.json').write_bytes(Path(original_training_ledger).read_bytes())
         if retry_history(out / 'prior-repair-ledger.json', out / 'prior-training-ledger.json') != ledger['history']:
             raise ValueError('Historical retry ledger chain changed during preservation')
+    elif execution_profile == 'schemafull':
+        for name, source in (('prior-retry-ledger.json', prior_training_ledger),
+                             ('prior-repair-ledger.json', repair_training_ledger),
+                             ('prior-training-ledger.json', original_training_ledger)):
+            (out / name).write_bytes(Path(source).read_bytes())
+        if schemafull_history(out / 'prior-retry-ledger.json', out / 'prior-repair-ledger.json', out / 'prior-training-ledger.json') != ledger['history']:
+            raise ValueError('Historical schemafull ledger chain changed during preservation')
     dump(ledger_path, ledger)
     receipt = {'schema': 'planproof-training-serial-job-v1', 'status': 'preparing', 'tasks': {}, 'steps': {},
                'started_utc': datetime.now(timezone.utc).isoformat(), 'source_sha256': digest(__file__),
@@ -376,6 +457,13 @@ def train_both(out, *, other_development_device_seconds=None, quota_observed_at,
                        original_training_ledger_path=ledger['history']['original_ledger_path'],
                        historical_attempts_retained=4, phase_attempts_max=2,
                        lifetime_attempts_max=6, lifetime_attempts_per_task_max=3)
+    elif execution_profile == 'schemafull':
+        receipt.pop('nontraining_development_device_seconds')
+        receipt.pop('nontraining_accounting_basis')
+        receipt.update(accounting=ledger['accounting'], single_task=task, global_development_max_device_seconds=43200,
+                       combined_development_reserved_device_seconds=accounting_seconds + other_open_device_seconds + limits['training'],
+                       historical_attempts_retained=6, phase_attempts_max=1, global_phase_attempts_max=2,
+                       lifetime_attempts_max=8, lifetime_attempts_per_task_max=4)
     previous_handler = signal.getsignal(signal.SIGALRM)
     setup = True
     def expired(*unused):
@@ -410,7 +498,7 @@ def train_both(out, *, other_development_device_seconds=None, quota_observed_at,
         receipt['status'] = 'running_serial_stages'
         signal.alarm(max(1, math.floor(limits['soft'] - (time.monotonic() - started))))
         dump(out / 'receipt.json', receipt)
-        for task in TASKS:
+        for task in stages:
             allowance = stage_timeout(time.monotonic() - started, profile=execution_profile)
             if allowance < STAGE_MIN_SECONDS:
                 receipt['tasks'][task] = {'status': 'not_started_budget_exhausted', 'attempt_reserved': False}
@@ -441,7 +529,8 @@ def train_both(out, *, other_development_device_seconds=None, quota_observed_at,
                 row['reservation'] = retained_reservation(ledger_path, task, row['elapsed_wall_seconds'], row['status'],
                                                            receipt['inputs']['cpu_admissions'][task]['sha256'], profile=execution_profile)
                 dump(out / 'receipt.json', receipt)
-        receipt['status'] = 'completed_both' if all(receipt['tasks'].get(task, {}).get('status') == 'completed' for task in TASKS) else 'completed_with_failed_or_skipped_stages'
+        completed = all(receipt['tasks'].get(task, {}).get('status') == 'completed' for task in stages)
+        receipt['status'] = ('completed_task' if execution_profile == 'schemafull' else 'completed_both') if completed else 'completed_with_failed_or_skipped_stages'
         return receipt
     except BaseException as exc:
         receipt.update(status='failed', error_type=type(exc).__name__, error=str(exc)[:500])
@@ -464,11 +553,21 @@ def cli(argv=None):
     parser.add_argument('--other-development-device-seconds', type=int)
     parser.add_argument('--closed-actual-device-seconds', type=int)
     parser.add_argument('--quota-observed-at', required=True)
-    parser.add_argument('--execution-profile', choices=('default', 'repair40', 'retry30'), default='default')
+    parser.add_argument('--execution-profile', choices=('default', 'repair40', 'retry30', 'schemafull'), default='default')
     parser.add_argument('--prior-training-ledger', type=Path)
     parser.add_argument('--original-training-ledger', type=Path)
+    parser.add_argument('--repair-training-ledger', type=Path)
+    parser.add_argument('--task', choices=TASKS)
+    parser.add_argument('--other-open-device-seconds', type=int)
     args = parser.parse_args(argv)
-    if args.execution_profile == 'retry30':
+    if args.execution_profile == 'schemafull':
+        if (args.closed_actual_device_seconds is None or args.other_development_device_seconds is not None
+                or args.task is None or args.other_open_device_seconds is None
+                or any(value is None for value in (args.prior_training_ledger, args.repair_training_ledger, args.original_training_ledger))):
+            parser.error('schemafull requires --task, --closed-actual-device-seconds, --other-open-device-seconds and all three raw ledger paths')
+    elif args.task is not None or args.repair_training_ledger is not None or args.other_open_device_seconds is not None:
+        parser.error('Single-task selection, third-generation lineage and other open reservations require schemafull')
+    elif args.execution_profile == 'retry30':
         if (args.closed_actual_device_seconds is None or args.other_development_device_seconds is not None
                 or args.prior_training_ledger is None or args.original_training_ledger is None):
             parser.error('retry30 requires --closed-actual-device-seconds and both raw ledger paths, without --other-development-device-seconds')
@@ -485,8 +584,10 @@ def main(argv=None):
                          quota_observed_at=args.quota_observed_at, execution_profile=args.execution_profile,
                          prior_training_ledger=args.prior_training_ledger,
                          original_training_ledger=args.original_training_ledger,
-                         closed_actual_device_seconds=args.closed_actual_device_seconds)
-    if receipt['status'] != 'completed_both':
+                         closed_actual_device_seconds=args.closed_actual_device_seconds,
+                         repair_training_ledger=args.repair_training_ledger, task=args.task,
+                         other_open_device_seconds=args.other_open_device_seconds or 0)
+    if receipt['status'] not in ('completed_both', 'completed_task'):
         raise SystemExit(2)
 
 

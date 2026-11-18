@@ -35,6 +35,7 @@ SPLITS = ("train", "training_source_validation", "training_source_test")
 ORIGIN = "owned-synthetic-scene-v1"
 REPAIR40_PRIOR_LEDGER_SHA256 = "59a6eda4d93ddc0e2f02c8a013b85fb576fe05a5560ca59f13eb43aaefd110a0"
 RETRY30_PRIOR_LEDGER_SHA256 = "0d13a77346af3d856c1f5362de7ffcbebf6b35e6666a2558aa4035f475edc34e"
+SCHEMAFULL_PRIOR_LEDGER_SHA256 = "dc72c4cb4d4f1eb48f78ee074e24bfc97bea0038047814b1cf47da8a94a97bb4"
 VISION_TARGETS = (
     r"^model\.language_model\.layers\.[0-9]+\."
     r"(?:self_attn\.(?:q_proj|k_proj|v_proj|o_proj)|"
@@ -64,8 +65,8 @@ def read_json(path):
 
 def execution_profile():
     profile = os.environ.get("PLANPROOF_TRAIN_EXECUTION_PROFILE", "default")
-    if profile not in ("default", "repair40", "retry30"):
-        raise ValueError("Execution profile must be unset/default, repair40 or retry30")
+    if profile not in ("default", "repair40", "retry30", "schemafull"):
+        raise ValueError("Execution profile must be unset/default, repair40, retry30 or schemafull")
     return profile
 
 
@@ -76,28 +77,31 @@ def config(task):
     profile = execution_profile()
     repair = profile == "repair40"
     retry = profile == "retry30"
-    limits = {"phase_max_attempts": 2, "lifetime_max_attempts": 6 if retry else 4 if repair else 2,
-              "lifetime_max_attempts_per_task": 3 if retry else 2 if repair else 1,
-              "phase_training_device_seconds_max": 3600 if retry else 4800 if repair else 7200,
-              "reservation_device_seconds_per_attempt": 1800 if retry else 2400 if repair else 3600,
-              "historical_reserved_device_seconds": 12000 if retry else 7200 if repair else 0}
-    return {"protocol": "planproof-owned-adaptation-v1", "task": task, **environment.MODELS[task],
+    full = profile == "schemafull"
+    limits = {"phase_max_attempts": 1 if full else 2,
+              "lifetime_max_attempts": 8 if full else 6 if retry else 4 if repair else 2,
+              "lifetime_max_attempts_per_task": 4 if full else 3 if retry else 2 if repair else 1,
+              "phase_training_device_seconds_max": 6600 if full else 3600 if retry else 4800 if repair else 7200,
+              "reservation_device_seconds_per_attempt": 6600 if full else 1800 if retry else 2400 if repair else 3600,
+              "historical_reserved_device_seconds": 15600 if full else 12000 if retry else 7200 if repair else 0}
+    result = {"protocol": "planproof-owned-adaptation-v1", "task": task, **environment.MODELS[task],
             "dtype": "float16", "bf16": False, "tf32": False, "attention": "sdpa", "device": 0,
             "quantization": "nf4_double" if task == "router" else None,
             "lora_rank": 8, "lora_alpha": 16, "lora_dropout": 0.05,
             "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj"] if task == "router" else VISION_TARGETS,
             "learning_rate": 1e-4 if task == "router" else 5e-5, "micro_batch": 1, "accumulation": 16,
             "max_steps": steps, "warmup_fraction": 0.05, "warmup_steps": math.ceil(steps * 0.05),
-            "serialization": "safetensors-only", "max_tokens": 1024 if task == "router" else 1536,
+            "serialization": "safetensors-only",
+            "max_tokens": (1152 if task == "router" else 1408) if full else 1024 if task == "router" else 1536,
             "max_image_pixels": 262144, "max_images": 1, "seed": 49,
             "assistant_only_loss": task == "vision", "completion_only_loss": task == "router",
             "packing": False, "freeze_visual": True, "freeze_projector": True,
             "execution_profile": profile, "profile_limits": limits,
-            "max_attempts": 2, "training_device_seconds_max": limits["phase_training_device_seconds_max"],
-            "job_wall_seconds": 660 if retry else 960 if repair else 1560,
-            "allocation_wall_seconds": 900 if retry else 1200 if repair else 1800,
-            "soft_training_seconds": 360 if retry else 600 if repair else 1200,
-            "amp_initial_scale": 128.0 if retry else None,
+            "max_attempts": limits["phase_max_attempts"], "training_device_seconds_max": limits["phase_training_device_seconds_max"],
+            "job_wall_seconds": 2940 if full else 660 if retry else 960 if repair else 1560,
+            "allocation_wall_seconds": 3300 if full else 900 if retry else 1200 if repair else 1800,
+            "soft_training_seconds": 2700 if full else 360 if retry else 600 if repair else 1200,
+            "amp_initial_scale": 128.0 if full or retry else None,
             "router_chat_template_kwargs": {"enable_thinking": False},
             "router_token_contract": "native-nonthinking-prefix+separate-gold-native-endturn-v1",
             "heldout_generation_seconds": 120, "heldout_generation_max_rows": 4,
@@ -105,6 +109,19 @@ def config(task):
             "checkpoint_steps": 25, "checkpoint_seconds": 300, "checkpoint_limit": 2,
             "reserved_vram_bytes_max": 13 * 1024**3, "free_vram_bytes_min": 2 * 1024**3,
             "qualified": False, "real_plan_accuracy_claim": False}
+    if full:
+        from tools import free_agent_prompt_contract as conditioning
+        result["profile_limits"]["global_phase_max_attempts"] = 2
+        result["development_device_seconds_max"] = 43200
+        result["context_cap_evidence"] = {"schema": "planproof-conditioned-token-recon-v1",
+                                          "receipt_sha256": "de5f683cf7ed5a574827d07d0955603cca4f390f5e8d24ec0b12942c1110cd92",
+                                          "all_training_examples_scanned": 3000 if task == "router" else 800,
+                                          "maximum_observed_tokens": 1121 if task == "router" else 1330,
+                                          "rounding_multiple": 128, "truncation_enabled": False}
+        result["public_schema_conditioning"] = {"protocol": conditioning.PROTOCOL,
+                                                "module_sha256": environment.digest(conditioning.__file__),
+                                                "global_contract_only": True, "assistant_target_unchanged": True}
+    return result
 
 
 def assert_no_stoa(provenance):
@@ -230,6 +247,45 @@ def admit_data(task, root, manifest_path):
                       "evaluation_source_used": False, "qualified": False}
 
 
+def condition_source_rows(task, rows, root, manifest_path, cfg):
+    """Condition copied public inputs only; never pass assistant targets to the API."""
+    if "public_schema_conditioning" not in cfg:
+        return rows, None
+    from tools import free_agent_prompt_contract as conditioning
+    manifest = read_json(manifest_path)
+    contract_path = environment.safe_file(root, manifest["tool_contract_path"])
+    if environment.digest(contract_path) != manifest["contract_sha256"]:
+        raise ValueError("Public output contract differs from the frozen manifest")
+    public = conditioning.public_conditioning_contract(task, read_json(contract_path))
+    conditioned, inputs = [], []
+    for original in rows:
+        row = deepcopy(original)
+        key = "prompt" if task == "router" else "messages"
+        turns = row[key]
+        assistants = [turn for turn in turns if turn["role"] == "assistant"]
+        if task == "router" and assistants:
+            raise ValueError("Router public prompt contains assistant material")
+        source = [turn for turn in turns if turn["role"] != "assistant"]
+        source = conditioning.condition_public_turns(task, source, public)
+        row[key] = source + assistants
+        if task == "vision" and [turn for turn in row[key] if turn["role"] == "assistant"] != assistants:
+            raise ValueError("Conditioning changed assistant target bytes")
+        inputs.append({"id": row["id"], key: source, **({"images": row["images"]} if task == "vision" else {})})
+        conditioned.append(row)
+    return conditioned, {**cfg["public_schema_conditioning"], "global_contract_sha256": manifest["contract_sha256"],
+                         "conditioning_sha256": public["conditioning_sha256"],
+                         "canonical_global_contract_sha256": public["source_contract_sha256"],
+                         "conditioned_public_inputs_sha256": identity(inputs), "conditioned_examples": len(inputs)}
+
+
+def admit_training_data(task, root, manifest_path, cfg):
+    rows, admission = admit_data(task, root, manifest_path)
+    rows, conditioning = condition_source_rows(task, rows, root, manifest_path, cfg)
+    if conditioning is not None:
+        admission = {**admission, "public_schema_conditioning": conditioning}
+    return rows, admission
+
+
 @contextmanager
 def locked_ledger(path):
     path = Path(path)
@@ -250,6 +306,53 @@ def ledger_history(ledger, ledger_path, cfg):
         if ledger.get("execution_profile", "default") != "default" or ledger.get("history"):
             raise ValueError("Default training cannot consume a repair-phase ledger")
         return [], 0
+    if profile == "schemafull":
+        history = ledger.get("history", {})
+        if (ledger.get("execution_profile") != profile or ledger.get("max_lifetime_attempts") != 8
+                or ledger.get("max_attempts_per_task") != 4 or ledger.get("global_phase_max_attempts") != 2
+                or history.get("schema") != "planproof-training-ledger-history-v3"
+                or history.get("source_ledger_path") != "prior-retry-ledger.json"
+                or history.get("source_ledger_sha256") != SCHEMAFULL_PRIOR_LEDGER_SHA256
+                or history.get("repair_ledger_path") != "prior-repair-ledger.json"
+                or history.get("repair_ledger_sha256") != RETRY30_PRIOR_LEDGER_SHA256
+                or history.get("original_ledger_path") != "prior-training-ledger.json"
+                or history.get("original_ledger_sha256") != REPAIR40_PRIOR_LEDGER_SHA256
+                or history.get("reserved_device_seconds") != 15600):
+            raise ValueError("Schemafull requires its immutable six-attempt lineage and explicit lifetime scope")
+        parent = Path(ledger_path).parent
+        source = environment.safe_file(parent, history["source_ledger_path"])
+        if environment.digest(source) != SCHEMAFULL_PRIOR_LEDGER_SHA256:
+            raise ValueError("Prior retry ledger raw bytes changed")
+        prior = read_json(source)
+        previous, _ = ledger_history(prior, source, {"execution_profile": "retry30", "training_device_seconds_max": 3600})
+        rows = prior.get("attempts", [])
+        if (prior.get("schema") != "planproof-training-ledger-v1" or prior.get("paid_spend_eur") != 0
+                or prior.get("training_device_seconds_max") != 3600 or prior.get("development_device_seconds_max") != 21600
+                or prior.get("reserved_final_device_seconds") != 7200 or len(rows) != 2
+                or {row.get("task") for row in rows} != {"router", "vision"}
+                or any(row.get("status") != "completed" or row.get("execution_profile") != "retry30"
+                       or row.get("reserved_device_seconds") != 1800 or row.get("allocated_gpus") != 2
+                       or type(row.get("receipt", {}).get("global_step")) is not int
+                       or row["receipt"]["global_step"] < 2 for row in rows)):
+            raise ValueError("Both immutable completed pilot admissions must be retained")
+        all_rows = previous + rows
+        if history.get("attempts") != all_rows or len({row.get("id") for row in all_rows}) != 6:
+            raise ValueError("The full six-attempt history cannot be reset or edited")
+        accounting = ledger.get("accounting", {})
+        actual = accounting.get("closed_actual_device_seconds")
+        other_open = accounting.get("other_open_reserved_device_seconds")
+        if (accounting.get("basis") != "closed_actual_allocation" or type(actual) is not int or actual < 10656
+                or type(other_open) is not int or other_open < 0
+                or accounting.get("historical_reserved_device_seconds") != 15600
+                or ledger.get("other_development_device_seconds") != actual
+                or accounting.get("historical_cost_already_in_global_actual") is not True
+                or accounting.get("released_unused_reservation") is not True
+                or accounting.get("authorization") != "explicit_owner_overnight_schemafull"
+                or not isinstance(accounting.get("owner_instruction"), str) or not accounting["owner_instruction"].strip()
+                or not isinstance(accounting.get("attestation_source"), str) or not accounting["attestation_source"].strip()
+                or actual + other_open + cfg["training_device_seconds_max"] > 43200):
+            raise ValueError("Schemafull needs fresh global actual/open-reservation accounting within twelve device-hours")
+        return all_rows, 0
     if profile == "retry30":
         history = ledger.get("history", {})
         if (ledger.get("execution_profile") != "retry30" or ledger.get("max_lifetime_attempts") != 6
@@ -340,15 +443,18 @@ def reserve_attempt(ledger_path, task, binding, allocated_gpus, resume_id=None):
         ledger = read_json(path)
         if ledger.get("schema") != "planproof-training-ledger-v1" or ledger.get("paid_spend_eur") != 0:
             raise ValueError("Root-provided zero-spend training ledger required")
-        if ledger.get("training_device_seconds_max") != cfg["training_device_seconds_max"] or ledger.get("development_device_seconds_max") != 21600 or ledger.get("reserved_final_device_seconds") != 7200:
+        development_max = cfg.get("development_device_seconds_max", 21600)
+        if ledger.get("training_device_seconds_max") != cfg["training_device_seconds_max"] or ledger.get("development_device_seconds_max") != development_max or ledger.get("reserved_final_device_seconds") != 7200:
             raise ValueError("Approved development/training/final allocation limits differ")
+        if cfg["execution_profile"] == "schemafull" and ledger.get("task") != task:
+            raise ValueError("A schemafull job can admit only its single declared task")
         historical, historical_reserved = ledger_history(ledger, path, cfg)
         attempts = ledger.get("attempts", [])
         if ledger.get("free_quota_verified") is not True or not isinstance(ledger.get("quota_observed_at"), str):
             raise ValueError("Current free account quota attestation is missing")
         if not isinstance(ledger.get("other_development_device_seconds", 0), (int, float)) or ledger.get("other_development_device_seconds", 0) < 0:
             raise ValueError("Invalid prior development accounting")
-        if not isinstance(attempts, list) or len(attempts) > 2 or any(
+        if not isinstance(attempts, list) or len(attempts) > cfg["max_attempts"] or any(
             a.get("reserved_device_seconds") != cfg["profile_limits"]["reservation_device_seconds_per_attempt"]
             or a.get("allocated_gpus") != 2 or a.get("elapsed_wall_seconds", -1) < 0
             or a.get("task") not in environment.MODELS
@@ -371,11 +477,14 @@ def reserve_attempt(ledger_path, task, binding, allocated_gpus, resume_id=None):
             attempt["resumed_at"] = utc()
         else:
             charge = allocated_gpus * cfg["allocation_wall_seconds"]
-            if len(attempts) >= 2 or any(a.get("task") == task for a in attempts):
+            if len(attempts) >= cfg["max_attempts"] or any(a.get("task") == task for a in attempts):
+                if cfg["execution_profile"] == "schemafull":
+                    raise ValueError("At most one admitted task per schemafull job")
                 raise ValueError("At most one admitted training attempt per task, two overall")
             if sum(a["reserved_device_seconds"] for a in attempts) + charge > cfg["training_device_seconds_max"]:
                 raise ValueError("Combined training allocation exhausted")
-            if ledger.get("other_development_device_seconds", 0) + historical_reserved + sum(a["reserved_device_seconds"] for a in attempts) + charge > 21600:
+            other_open = ledger.get("accounting", {}).get("other_open_reserved_device_seconds", 0) if cfg["execution_profile"] == "schemafull" else 0
+            if ledger.get("other_development_device_seconds", 0) + historical_reserved + other_open + sum(a["reserved_device_seconds"] for a in attempts) + charge > development_max:
                 raise ValueError("Development allocation exhausted; final reserve is unavailable")
             attempt = {"id": f"{task}-{binding[:16]}", "task": task, "binding_sha256": binding,
                        "status": "running", "admitted_at": utc(), "allocated_gpus": allocated_gpus,
@@ -537,8 +646,8 @@ def configure_amp_initial_scale(scaler, cfg):
     requested = cfg.get("amp_initial_scale")
     if requested is None:
         return {"configured": False, "existing_profile_behavior_preserved": True}
-    if cfg["execution_profile"] != "retry30" or requested != 128.0 or scaler is None:
-        raise RuntimeError("retry30 requires its explicit enabled AMP GradScaler initial scale128")
+    if cfg["execution_profile"] not in ("retry30", "schemafull") or requested != 128.0 or scaler is None:
+        raise RuntimeError("This profile requires its explicit enabled AMP GradScaler initial scale128")
     if not scaler.is_enabled():
         raise RuntimeError("Initial AMP scale may only be configured on a fresh enabled scaler")
     before = dict(scaler.state_dict())
@@ -565,7 +674,7 @@ def cpu_amp_scale_fixture():
     scaler.load_state_dict(persisted)
     if scaler.state_dict() != persisted:
         raise RuntimeError("Public GradScaler API did not preserve resumed scale/growth state")
-    if cfg["execution_profile"] != "retry30" and expected != initial:
+    if cfg["execution_profile"] not in ("retry30", "schemafull") and expected != initial:
         raise RuntimeError("Existing execution profile changed AMP initialization")
     return {"actual_cpu_grad_scaler": True, "execution_profile": cfg["execution_profile"],
             "configuration": configured, "resumed_state": scaler.state_dict(),
@@ -1312,6 +1421,10 @@ def paired_generation_probe(model, processor, cfg, args, remaining_wall_seconds)
     out = args.out / "paired-probe"
     out.mkdir()
     inputs, selection = select_probe_inputs(cfg["task"], args.data_root, args.manifest)
+    inputs, conditioning = condition_source_rows(cfg["task"], inputs, args.data_root, args.manifest, cfg)
+    selection["inputs"] = inputs
+    if conditioning is not None:
+        selection["public_schema_conditioning"] = conditioning
     environment.dump(out / "selected-inputs.json", selection)
     if remaining_wall_seconds < cfg["heldout_generation_seconds"] + 45:
         result = {"status": "not_run_budget", "selected_rows": len(inputs), "required_probe_seconds": 120,
@@ -1434,7 +1547,7 @@ def admit_only(args):
     try:
         lock = environment.verify_environment(args.environment_lock)
         result["training_constructor_compatibility"] = training_constructor_fixture()
-        rows, admission = admit_data(args.task, args.data_root, args.manifest)
+        rows, admission = admit_training_data(args.task, args.data_root, args.manifest, cfg)
         base = environment.verify_model(args.task, args.model_root)
         result["binding"] = cpu_admission_binding(args, cfg, admission, base, lock)
         result["data_admission"] = admission
@@ -1544,7 +1657,7 @@ def make_trainer(cfg, model, processor, dataset, out, callback, *, cpu_fixture=F
     class FiniteTrainer(SFTTrainer):
         def _load_scaler(self, checkpoint):
             result = super()._load_scaler(checkpoint)
-            if checkpoint is not None and cfg["execution_profile"] == "retry30":
+            if checkpoint is not None and cfg["execution_profile"] in ("retry30", "schemafull"):
                 saved = torch.load(Path(checkpoint) / "scaler.pt", map_location="cpu", weights_only=True)
                 actual = self.accelerator.scaler.state_dict()
                 if actual != saved:
@@ -1596,16 +1709,16 @@ def make_trainer(cfg, model, processor, dataset, out, callback, *, cpu_fixture=F
     audit["after_upstream_init"] = parameter_inventory(trainer.model)
     audit["restoration"] = restore_adapter_masters(trainer.model, masters)
     audit["after_restoration"] = parameter_inventory(trainer.model)
-    if cpu_fixture and cfg["execution_profile"] == "retry30" and trainer.accelerator.scaler is None:
+    if cpu_fixture and cfg["execution_profile"] in ("retry30", "schemafull") and trainer.accelerator.scaler is None:
         # CPU fixture exercises the same public state APIs, not CUDA AMP kernels.
         trainer.accelerator.scaler = torch.amp.GradScaler("cpu")
     audit["amp_initial_scale_configuration"] = (
         {"configured": False, "stage": "resume_constructor", "checkpoint_state_pending_restore": True,
          "initial_scale_reapplied": False} if resume_checkpoint is not None
         else {**configure_amp_initial_scale(trainer.accelerator.scaler, cfg), "stage": "fresh_constructor"})
-    if cfg["execution_profile"] == "retry30" and (trainer.accelerator.scaler is None
+    if cfg["execution_profile"] in ("retry30", "schemafull") and (trainer.accelerator.scaler is None
             or not trainer.accelerator.scaler.is_enabled() or not trainer.accelerator.scaler.state_dict()):
-        raise RuntimeError("retry30 requires an enabled AMP scaler before optimizer creation")
+        raise RuntimeError("Selected profile requires an enabled AMP scaler before optimizer creation")
     trainer.planproof_dtype_audit = audit
     environment.dump(out / "adapter-dtype-audit.json", audit)
     return trainer
@@ -1654,7 +1767,7 @@ def cpu_peft_dtype_fixture():
             model.is_loaded_in_4bit = quantized_policy
             model.config.use_cache = False
             resume_checkpoint = None
-            if execution_profile() == "retry30" and not quantized_policy:
+            if execution_profile() in ("retry30", "schemafull") and not quantized_policy:
                 resume_checkpoint = Path(scratch) / case / "resume-scale-fixture"
                 resume_checkpoint.mkdir(parents=True)
                 state = {**torch.amp.GradScaler("cpu").state_dict(), "scale": 32.0, "_growth_tracker": 7,
@@ -1671,7 +1784,7 @@ def cpu_peft_dtype_fixture():
             trainer.create_optimizer()
             if trainer.optimizer.state or trainer.state.global_step != 0:
                 raise RuntimeError("CPU dtype fixture unexpectedly advanced optimizer state")
-            if execution_profile() == "retry30":
+            if execution_profile() in ("retry30", "schemafull"):
                 if resume_checkpoint is None:
                     persisted = {**trainer.accelerator.scaler.state_dict(), "scale": 32.0, "_growth_tracker": 7}
                     checkpoint = Path(scratch) / case / "resume-scale-fixture"
@@ -1793,7 +1906,7 @@ def run(args):
         if prior_training_report is not None:
             report["initial_adapter_values_sha256"] = initial_adapter_hash(None, prior_training_report)
         lock = environment.verify_environment(args.environment_lock)
-        rows, admission = admit_data(args.task, args.data_root, args.manifest)
+        rows, admission = admit_training_data(args.task, args.data_root, args.manifest, cfg)
         base = environment.verify_model(args.task, args.model_root)
         cpu_proof = verify_cpu_admission(args.admission_receipt, cpu_admission_binding(args, cfg, admission, base, lock), len(rows))
         devices = allocated_devices()
