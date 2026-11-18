@@ -31,6 +31,138 @@ WHOLE_SECONDS = 570
 IDENTITY_KEYS = ('id', 'group_id', 'scene_family', 'split', 'language')
 SPLITS = ('training_source_validation', 'training_source_test')
 STATUSES = {'answered', 'truncated', 'failed', 'timed_out', 'not_run_budget'}
+DIAGNOSTIC_POLICY = {
+    'router': [(f'q{index}', name, 'en' if index % 2 == 0 else 'de') for index, name in enumerate((
+        'count_all_request', 'count_scoped_request', 'count_excluding_request', 'printed_area_request',
+        'derived_area_request', 'text_request', 'toilet_count_request', 'room_99_99_request'))],
+    'vision': [('visual-00', 'visual_number', 'en'), ('visual-01', 'visual_label', 'de'),
+               ('visual-02', 'visual_area', 'en'), ('visual-03', 'visual_symbol', 'de'),
+               ('inventory-0-window', 'inventory_window', 'en'), ('inventory-0-toilet', 'inventory_toilet', 'en'),
+               ('inventory-1-door', 'inventory_door', 'de'), ('inventory-1-toilet', 'inventory_toilet', 'de')],
+}
+DIAGNOSTIC_POLICY_SHA256 = prompting.sha256(DIAGNOSTIC_POLICY)
+
+
+def diagnostic_descriptor(task, row):
+    if task == 'router':
+        match = re.search(r'-q([0-7])$', row['id'])
+        return {'slot': f'q{match[1]}', 'class': DIAGNOSTIC_POLICY['router'][int(match[1])][1]} if match else None
+    match = re.search(r'-visual-([0-7])$', row['id'])
+    if match:
+        return {'slot': f'visual-{int(match[1]):02d}', 'class': ('visual_number', 'visual_label', 'visual_area', 'visual_symbol')[int(match[1]) % 4]}
+    match = re.search(r'-inventory-([01])-(window|door|toilet)$', row['id'])
+    return {'slot': f'inventory-{match[1]}-{match[2]}', 'class': f'inventory_{match[2]}'} if match else None
+
+
+def select_diagnostic_inputs(task, root, manifest_path):
+    """Predeclared public-ID classes, eight per source family, without targets."""
+    manifest = pinned_manifest(manifest_path)
+    inputs, assignments, deficits, streams = [], [], [], {}
+    for split in SPLITS:
+        relative = f'{task}/{split}.jsonl'
+        path = environment.safe_file(root, relative)
+        if digest(path) != manifest['files'][relative]:
+            raise ValueError('Diagnostic source stream changed')
+        streams[split] = digest(path)
+        candidates = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line.strip()]
+        groups = {row['group_id'] for row in candidates}
+        if len(groups) != 1 or any(row['split'] != split for row in candidates):
+            raise ValueError('Balanced diagnostic requires the two frozen held-out source families')
+        chosen = set()
+        for slot, desired_class, language in DIAGNOSTIC_POLICY[task]:
+            ranked = []
+            for row in candidates:
+                descriptor = diagnostic_descriptor(task, row)
+                if row['id'] in chosen or descriptor is None:
+                    continue
+                if task == 'router' and descriptor['class'] != desired_class:
+                    continue
+                exact, same = descriptor['slot'] == slot, descriptor['class'] == desired_class
+                preferred = row['language'] == language
+                same_kind = descriptor['class'].split('_')[0] == desired_class.split('_')[0]
+                rank = (0 if exact and preferred else 1 if same and preferred else 2 if exact else 3 if same
+                        else 4 if same_kind and preferred else 5 if same_kind else 6 if preferred else 7)
+                ranked.append((rank, row['id'], row, descriptor))
+            if not ranked:
+                deficits.append({'split': split, 'requested_slot': slot, 'reason': 'No remaining public source row for this class'})
+                continue
+            _, _, row, descriptor = min(ranked, key=lambda item: (item[0], item[1]))
+            public = {key: row[key] for key in IDENTITY_KEYS}
+            public['source_sha256'] = row['provenance']['source_sha256']
+            if task == 'router':
+                public['prompt'] = row['prompt']
+            else:
+                public.update(messages=[turn for turn in row['messages'] if turn['role'] in ('system', 'user')], images=row['images'])
+            public_row(public, task)
+            inputs.append(public)
+            chosen.add(row['id'])
+            assigned = {'id': row['id'], 'split': split, 'requested_slot': slot, 'requested_class': desired_class,
+                        'selected_class': descriptor['class'], 'preferred_language': language, 'language': row['language'],
+                        'marker_fallback': descriptor['slot'] != slot}
+            assignments.append(assigned)
+            if descriptor['class'] != desired_class or row['language'] != language:
+                deficits.append({**assigned, 'reason': 'Preferred public class/language absent from remaining frozen public candidates'})
+    return inputs, {'schema': 'planproof-adapter-probe-selection-v3', 'task': task, 'inputs': inputs,
+        'stream_sha256': streams, 'requested_rows': 16, 'selected_rows': len(inputs), 'max_rows_per_group': 8,
+        'groups': len({row['group_id'] for row in inputs}), 'split_counts': dict(Counter(row['split'] for row in inputs)),
+        'scope': 'Balanced public-ID owned component diagnostic; two source families, not independent qualification or checkpoint selection',
+        'qualified': False, 'selection_policy_sha256': DIAGNOSTIC_POLICY_SHA256,
+        'slot_assignments': assignments, 'selection_deficits': deficits,
+        'coverage': {'public_classes': dict(Counter(row['selected_class'] for row in assignments)),
+                     'languages': dict(Counter(row['language'] for row in inputs)),
+                     'distinct_source_images': len({row['source_sha256'] for row in inputs})}}
+
+
+def evaluation_limits(packet):
+    return {'generation': 480, 'whole': 900} if packet['schema'] == 'planproof-adapter-eval-input-v3' else {
+        'generation': GENERATION_SECONDS, 'whole': WHOLE_SECONDS}
+
+
+def prepare_expanded_with_token_recon(task, data_root, manifest_path, out, processor, *, measured_training_max):
+    """CPU processor only: measure all sixteen public prompts before fixing cap.
+
+    Caller supplies the actual passed training-token maximum and a freshly loaded
+    pinned native processor, not a model. Return a proof to store outside packet.
+    """
+    if type(measured_training_max) is not int or not 1 <= measured_training_max <= 4096:
+        raise ValueError('A measured training-token maximum is required; no copied or guessed cap')
+    manifest = pinned_manifest(manifest_path)
+    path = environment.safe_file(data_root, manifest['tool_contract_path'])
+    if digest(path) != manifest['files'][manifest['tool_contract_path']]:
+        raise ValueError('Global output contract changed')
+    public = prompting.public_conditioning_contract(task, read(path))
+    rows, _ = select_diagnostic_inputs(task, data_root, manifest_path)
+    measured = []
+    for row in rows:
+        key = 'prompt' if task == 'router' else 'messages'
+        turns = prompting.condition_public_turns(task, row[key], public)
+        if task == 'router':
+            count = len(training.router_chat_ids(processor, turns, True))
+        else:
+            from PIL import Image
+            from trl.data_utils import prepare_multimodal_messages
+            with Image.open(environment.safe_file(data_root, row['images'][0])) as image:
+                messages = prepare_multimodal_messages(turns, images=[image.convert('RGB')])
+                batch = processor.apply_chat_template(messages, tokenize=True, add_generation_prompt=True,
+                    enable_thinking=False, return_dict=True, return_tensors='pt',
+                    processor_kwargs={'truncation': False, 'max_length': None})
+            count = int(batch['input_ids'].shape[-1])
+        if not 1 <= count <= 4096:
+            raise ValueError('Expanded public prompt has an invalid or oversized token count; never truncate')
+        measured.append({key: row[key] for key in IDENTITY_KEYS} | {'input_tokens': count})
+    maximum = max([measured_training_max] + [row['input_tokens'] for row in measured])
+    cap = math.ceil(maximum / 128) * 128
+    if not measured or not 1 <= cap <= 4096:
+        raise ValueError('Expanded public inputs exceed admitted context; never truncate')
+    packet = prepare_packet(task, data_root, manifest_path, out, schema_conditioned=True,
+                            context_tokens=cap, diagnostic_rows=16)
+    verify_packet(out, task)
+    return {'schema': 'planproof-expanded-public-token-recon-v1', 'task': task, 'inputs': measured,
+            'conditioning_sha256': public['conditioning_sha256'], 'selection_policy_sha256': DIAGNOSTIC_POLICY_SHA256,
+            'measured_training_max': measured_training_max, 'maximum_public_input_tokens': max(row['input_tokens'] for row in measured),
+            'minimum_128_rounded_context_cap': cap, 'packet_sha256': digest(Path(out) / 'input-packet.json'),
+            'selected_cases': len(measured), 'actual_groups': packet['actual_groups'], 'truncation_enabled': False,
+            'models_loaded': False, 'optimizer_steps': 0, 'qualified': False}
 
 
 def read(path):
@@ -72,9 +204,12 @@ def public_row(row, task):
     return row
 
 
-def prepare_packet(task, data_root, manifest_path, out, *, schema_conditioned=False, context_tokens=None):
+def prepare_packet(task, data_root, manifest_path, out, *, schema_conditioned=False, context_tokens=None, diagnostic_rows=4):
     manifest = pinned_manifest(manifest_path)
-    rows, selected = training.select_probe_inputs(task, data_root, manifest_path)
+    if diagnostic_rows not in (4, 16) or (diagnostic_rows == 16 and not schema_conditioned):
+        raise ValueError('Balanced 16-case V3 requires explicit schema conditioning; raw V1 remains four cases')
+    rows, selected = (select_diagnostic_inputs(task, data_root, manifest_path) if diagnostic_rows == 16 else
+                      training.select_probe_inputs(task, data_root, manifest_path))
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
     conditioning = None
@@ -106,17 +241,20 @@ def prepare_packet(task, data_root, manifest_path, out, *, schema_conditioned=Fa
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(source.read_bytes())
             images[relative] = digest(destination)
-    selected['scope'] = 'Predeclared owned component development probe; no independent qualification'
+    if diagnostic_rows == 4:
+        selected['scope'] = 'Predeclared owned component development probe; no independent qualification'
     dump(out / 'selected-inputs.json', selected)
     packet = {'schema': 'planproof-adapter-eval-input-v1', 'task': task,
               'data_manifest_sha256': digest(manifest_path), 'selection_sha256': digest(out / 'selected-inputs.json'),
-              'files': images, 'requested_cases': 4, 'selected_cases': len(rows),
+              'files': images, 'requested_cases': diagnostic_rows, 'selected_cases': len(rows),
               'actual_groups': len({row['group_id'] for row in rows}),
               'split_counts': dict(Counter(row['split'] for row in rows)),
               'label_kind': 'executable_synthetic_gold', 'not_stoa': True,
               'gold_targets_in_packet': False, 'qualified': False}
     if conditioning is not None:
         packet.update(schema='planproof-adapter-eval-input-v2', conditioning=conditioning)
+    if diagnostic_rows == 16:
+        packet.update(schema='planproof-adapter-eval-input-v3', diagnostic_rows=16, selection_policy_sha256=DIAGNOSTIC_POLICY_SHA256)
     dump(out / 'input-packet.json', packet)
     return packet
 
@@ -126,23 +264,31 @@ def verify_packet(root, task):
     packet = read(root / 'input-packet.json')
     packet_keys = {'schema', 'task', 'data_manifest_sha256', 'selection_sha256', 'files', 'requested_cases',
                    'selected_cases', 'actual_groups', 'split_counts', 'label_kind', 'not_stoa', 'gold_targets_in_packet', 'qualified'}
-    conditioned = packet.get('schema') == 'planproof-adapter-eval-input-v2'
+    extended = packet.get('schema') == 'planproof-adapter-eval-input-v3'
+    conditioned = packet.get('schema') in ('planproof-adapter-eval-input-v2', 'planproof-adapter-eval-input-v3')
+    requested, per_group = (16, 8) if extended else (4, 2)
     if conditioned:
         packet_keys.add('conditioning')
-    if (packet.get('schema') not in ('planproof-adapter-eval-input-v1', 'planproof-adapter-eval-input-v2') or packet.get('task') != task
+    if extended:
+        packet_keys.update(('diagnostic_rows', 'selection_policy_sha256'))
+    if (packet.get('schema') not in ('planproof-adapter-eval-input-v1', 'planproof-adapter-eval-input-v2', 'planproof-adapter-eval-input-v3') or packet.get('task') != task
             or set(packet) != packet_keys
             or packet.get('data_manifest_sha256') != DATA_MANIFEST_SHA256 or packet.get('not_stoa') is not True
-            or packet.get('gold_targets_in_packet') is not False or packet.get('requested_cases') != 4
+            or packet.get('gold_targets_in_packet') is not False or packet.get('requested_cases') != requested
             or digest(root / 'selected-inputs.json') != packet.get('selection_sha256')):
         raise ValueError('Answer-blind packet identity changed')
     selected = read(root / 'selected-inputs.json')
     rows = selected.get('inputs', [])
     selection_keys = {'schema', 'task', 'inputs', 'stream_sha256', 'requested_rows', 'selected_rows',
                       'max_rows_per_group', 'groups', 'split_counts', 'scope', 'qualified'}
-    if (selected.get('schema') != 'planproof-adapter-probe-selection-v1' or selected.get('task') != task
+    if extended:
+        selection_keys.update(('selection_policy_sha256', 'slot_assignments', 'selection_deficits', 'coverage'))
+        if packet.get('diagnostic_rows') != 16 or packet.get('selection_policy_sha256') != DIAGNOSTIC_POLICY_SHA256 or selected.get('selection_policy_sha256') != DIAGNOSTIC_POLICY_SHA256:
+            raise ValueError('Balanced diagnostic policy is not the predeclared public-ID protocol')
+    if (selected.get('schema') != ('planproof-adapter-probe-selection-v3' if extended else 'planproof-adapter-probe-selection-v1') or selected.get('task') != task
             or set(selected) != selection_keys
-            or not 1 <= len(rows) <= 4 or len({row['id'] for row in rows}) != len(rows)
-            or selected.get('requested_rows') != 4 or selected.get('selected_rows') != len(rows)
+            or not 1 <= len(rows) <= requested or len({row['id'] for row in rows}) != len(rows)
+            or selected.get('requested_rows') != requested or selected.get('selected_rows') != len(rows)
             or set(selected.get('stream_sha256', {})) != set(SPLITS)):
         raise ValueError('Fixed held-out selection changed or has duplicate inputs')
     for row in rows:
@@ -167,10 +313,10 @@ def verify_packet(root, task):
                 raise ValueError('A conditioned input lacks its identical global output contract')
     groups = Counter(row['group_id'] for row in rows)
     split_counts = dict(Counter(row['split'] for row in rows))
-    if (max(groups.values()) > 2 or any(value > 2 for value in split_counts.values())
+    if (max(groups.values()) > per_group or any(value > per_group for value in split_counts.values())
             or packet.get('selected_cases') != len(rows) or packet.get('actual_groups') != len(groups)
             or packet.get('split_counts') != split_counts or selected.get('groups') != len(groups)
-            or selected.get('split_counts') != split_counts or selected.get('max_rows_per_group') != 2):
+            or selected.get('split_counts') != split_counts or selected.get('max_rows_per_group') != per_group):
         raise ValueError('Held-out group counts or fixed case allowance changed')
     expected_images = {relative for row in rows for relative in row.get('images', [])}
     if set(packet.get('files', {})) != expected_images:
@@ -335,6 +481,7 @@ def generate_one(model, processor, task, row, mode, packet_root, seconds, *, con
 
 def predict_pairs(task, packet_root, out, model, processor, *, generate=generate_one):
     packet, selection = verify_packet(packet_root, task)
+    limits = evaluation_limits(packet)
     out = Path(out)
     dump(out / 'selected-inputs.json', selection)
     started = time.monotonic()
@@ -345,7 +492,7 @@ def predict_pairs(task, packet_root, out, model, processor, *, generate=generate
     def expired(*unused):
         raise training.ProbeExpired('Owned adapter evaluation generation deadline')
     signal.signal(signal.SIGALRM, expired)
-    signal.alarm(GENERATION_SECONDS - 5)
+    signal.alarm(limits['generation'] - 5)
     try:
         for item in selection['inputs']:
             for mode in ('base', 'adapter'):
@@ -354,7 +501,7 @@ def predict_pairs(task, packet_root, out, model, processor, *, generate=generate
                               max_new_tokens=256 if task == 'router' else 512)
                 before = time.monotonic()
                 try:
-                    remaining = GENERATION_SECONDS - 5 - (before - started)
+                    remaining = limits['generation'] - 5 - (before - started)
                     if not stopped and remaining >= 2:
                         kwargs = {'context_tokens_max': packet['conditioning']['context_tokens_max']} if 'conditioning' in packet else {}
                         record.update(generate(model, processor, task, item, mode, packet_root, min(remaining - 1, CASE_SECONDS), **kwargs))
@@ -408,8 +555,11 @@ def score_closed(task, data_root, manifest_path, packet_root, out):
             or predictions_closed.get('predictions_sha256') != digest(out / 'predictions.jsonl')
             or predictions_closed.get('selection_sha256') != digest(out / 'selected-inputs.json')):
         raise ValueError('Prediction bytes changed after closure')
-    _, declared = training.select_probe_inputs(task, data_root, manifest_path)
-    declared['scope'] = 'Predeclared owned component development probe; no independent qualification'
+    extended = packet['schema'] == 'planproof-adapter-eval-input-v3'
+    _, declared = (select_diagnostic_inputs(task, data_root, manifest_path) if extended else
+                   training.select_probe_inputs(task, data_root, manifest_path))
+    if not extended:
+        declared['scope'] = 'Predeclared owned component development probe; no independent qualification'
     if 'conditioning' in packet:
         manifest = read(manifest_path)
         contract_path = environment.safe_file(data_root, manifest['tool_contract_path'])
@@ -435,10 +585,15 @@ def score_closed(task, data_root, manifest_path, packet_root, out):
     scores = training.grade_closed_probe(task, data_root, manifest_path, out)
     scores.update(adapter_admission=read(out / 'adapter-admission.json'),
                   actual_groups=packet['actual_groups'], paired_cases=packet['selected_cases'],
-                  selection_deficit=4 - packet['selected_cases'], end_to_end_accuracy=None, qualified=False)
+                  selection_deficit=packet['requested_cases'] - packet['selected_cases'], end_to_end_accuracy=None, qualified=False)
     if 'conditioning' in packet:
         scores.update(prompt_protocol=prompting.PROTOCOL, conditioning_sha256=packet['conditioning']['conditioning_sha256'],
                       comparison_scope='Same existing adapters, same fixed cases, new global-schema prompt protocol; not a training-effect comparison')
+    if extended:
+        scores.update(packet_protocol=packet['schema'], selection_policy_sha256=DIAGNOSTIC_POLICY_SHA256,
+                      coverage=selection['coverage'], coverage_deficits=selection['selection_deficits'],
+                      tiny_two_family_probe=True,
+                      comparison_scope='Balanced public-ID component diagnostic within two source families; no independent qualification or checkpoint selection')
     dump(out / 'scores.json', scores)
     return scores
 
@@ -459,9 +614,11 @@ def main(argv=None):
     parser.add_argument('--environment-lock', type=Path)
     parser.add_argument('--schema-conditioned', action='store_true', help='Prepare explicit V2 global-schema-conditioned inputs; preserve raw V1 by default')
     parser.add_argument('--context-tokens', type=int, help='Explicit V2 context limit after source-only CPU token admission; never truncate')
+    parser.add_argument('--diagnostic-rows', type=int, choices=(4, 16), default=4,
+                        help='Explicit V3 balanced 16-case diagnostic; default V1/V2 fixed four cases remains unchanged')
     args = parser.parse_args(argv)
     remote_guard()
-    if args.stage != 'prepare-inputs' and (args.schema_conditioned or args.context_tokens is not None):
+    if args.stage != 'prepare-inputs' and (args.schema_conditioned or args.context_tokens is not None or args.diagnostic_rows != 4):
         parser.error('Conditioning and context options belong only to explicit V2 input preparation')
     if Path('/kaggle/working').resolve() not in args.out.resolve().parents:
         raise ValueError('Outputs must stay in private remote working storage')
@@ -469,7 +626,7 @@ def main(argv=None):
         parser.error('Input preparation and closed scoring require --data-root and --manifest')
     if args.stage == 'prepare-inputs':
         prepare_packet(args.task, args.data_root, args.manifest, args.out,
-                       schema_conditioned=args.schema_conditioned, context_tokens=args.context_tokens)
+                       schema_conditioned=args.schema_conditioned, context_tokens=args.context_tokens, diagnostic_rows=args.diagnostic_rows)
     elif args.stage == 'score':
         if args.packet_root is None or args.packet_sha256 is None:
             parser.error('Scoring requires the closed input packet')
@@ -483,7 +640,8 @@ def main(argv=None):
             parser.error('Prediction cannot accept original target data paths')
         if digest(args.packet_root / 'input-packet.json') != args.packet_sha256:
             raise ValueError('Input packet differs from the predeclared CPU receipt')
-        verify_packet(args.packet_root, args.task)
+        packet, _ = verify_packet(args.packet_root, args.task)
+        limits = evaluation_limits(packet)
         environment.verify_environment(args.environment_lock)
         admission = verify_capsule(args.task, args.adapter_root, args.training_receipt, args.model_root, args.environment_lock)
         args.out.mkdir(parents=True, exist_ok=False)
@@ -492,15 +650,15 @@ def main(argv=None):
         receipt = {'schema': 'planproof-adapter-eval-job-v1', 'task': args.task, 'status': 'loading',
                    'source_sha256': digest(__file__), 'admission_sha256': digest(args.out / 'adapter-admission.json'),
                    'qualified': False, 'training_performed': False, 'paid_spend_eur': 0,
-                   'models_downloaded': False, 'generation_seconds_max': GENERATION_SECONDS,
-                   'whole_seconds_max': WHOLE_SECONDS, 'models_loaded': False,
+                   'models_downloaded': False, 'generation_seconds_max': limits['generation'],
+                   'whole_seconds_max': limits['whole'], 'models_loaded': False,
                    'budget_scope': 'Helper entry including metadata/hash admission; excludes upstream interpreter and wheel setup'}
         dump(args.out / 'receipt.json', receipt)
         previous_handler = signal.getsignal(signal.SIGALRM)
         def expired(*unused):
             raise TimeoutError('Adapter evaluation reached its whole-job deadline')
         signal.signal(signal.SIGALRM, expired)
-        signal.alarm(max(1, math.floor(WHOLE_SECONDS - (time.monotonic() - started))))
+        signal.alarm(max(1, math.floor(limits['whole'] - (time.monotonic() - started))))
         try:
             receipt['allocated_devices'] = training.allocated_devices()
             model, processor = load_model(args.task, args.model_root, args.adapter_root)

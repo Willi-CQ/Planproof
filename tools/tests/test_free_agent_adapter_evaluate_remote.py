@@ -130,6 +130,41 @@ def owned_fixture(tmp_path, monkeypatch, task='router'):
     return root, manifest, packet
 
 
+def diagnostic_fixture(tmp_path, monkeypatch, task='router', missing_labels=False):
+    root, manifest_path, old_packet = owned_fixture(tmp_path, monkeypatch, task)
+    manifest = evaluate.read(manifest_path)
+    for group_index, split in enumerate(evaluate.SPLITS):
+        rows = []
+        slots = ([f'q{index}' for index in range(8)] if task == 'router' else
+                 [f'visual-{index:02d}' for index in range(8) if not missing_labels or index % 4 != 1]
+                 + ['inventory-0-window', 'inventory-0-toilet', 'inventory-1-door', 'inventory-1-toilet'])
+        for index, slot in enumerate(slots):
+            language = ('en' if int(slot[1:]) % 2 == 0 else 'de') if task == 'router' else (
+                ('en' if int(slot[-2:]) % 2 == 0 else 'de') if slot.startswith('visual') else
+                'en' if '-0-' in slot else 'de')
+            row = {'id': f'family-{group_index}-v0000-{slot}', 'group_id': f'group-{group_index}',
+                   'scene_family': f'family-{group_index}', 'split': split, 'language': language,
+                   'provenance': {'source_sha256': 'a' * 64}, 'target': TARGET,
+                   'prompt': [{'role': 'user', 'content': f'Public request class {slot}.'}]}
+            if task == 'vision':
+                relative = f'diagnostic/{group_index}-{index}.png'
+                image = root / relative
+                image.parent.mkdir(exist_ok=True)
+                image.write_bytes(b'Fake owned PNG fixture; never decoded.')
+                manifest['files'][relative] = evaluate.digest(image)
+                row.update(images=[relative], messages=[{'role': 'user', 'content': [
+                    {'type': 'image'}, {'type': 'text', 'text': f'Public request class {slot}.'}]},
+                    {'role': 'assistant', 'content': 'DO_NOT_COPY_HIDDEN_TARGET'}])
+            rows.append(row)
+        relative = f'{task}/{split}.jsonl'
+        path = root / relative
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        manifest['files'][relative] = evaluate.digest(path)
+    evaluate.dump(manifest_path, manifest)
+    monkeypatch.setattr(evaluate, 'DATA_MANIFEST_SHA256', evaluate.digest(manifest_path))
+    return root, manifest_path, old_packet
+
+
 def capsule_fixture(tmp_path, monkeypatch):
     model = tmp_path / 'base'
     model.mkdir()
@@ -233,6 +268,104 @@ def test_v2_public_conditioning_is_independent_of_perturbed_actual_projection_ta
     assert left == right
     assert 'PERTURBED_ORACLE' not in (second / 'selected-inputs.json').read_text()
     assert 'PERTURBED_ASSISTANT' not in (second / 'selected-inputs.json').read_text()
+
+
+def test_v3_router_balances_all_eight_public_requests_without_changing_v1_or_v2(tmp_path, monkeypatch):
+    root, manifest, _ = diagnostic_fixture(tmp_path, monkeypatch)
+    raw, conditioned, broad = (tmp_path / name for name in ('raw-new', 'conditioned-new', 'broad'))
+    evaluate.prepare_packet('router', root, manifest, raw)
+    evaluate.prepare_packet('router', root, manifest, conditioned, schema_conditioned=True)
+    frozen = {path.name: (evaluate.digest(path / 'input-packet.json'), evaluate.digest(path / 'selected-inputs.json')) for path in (raw, conditioned)}
+    evaluate.prepare_packet('router', root, manifest, broad, schema_conditioned=True, diagnostic_rows=16)
+    packet, selected = evaluate.verify_packet(broad, 'router')
+    assert packet['requested_cases'] == packet['selected_cases'] == 16 and packet['actual_groups'] == 2
+    assert selected['split_counts'] == {split: 8 for split in evaluate.SPLITS}
+    assert len(selected['coverage']['public_classes']) == 8
+    assert selected['coverage']['languages'] == {'en': 8, 'de': 8}
+    assert selected['coverage']['distinct_source_images'] == 1  # honest shared synthetic source fixture
+    assert selected['selection_deficits'] == []
+    assert evaluate.evaluation_limits(packet) == {'generation': 480, 'whole': 900}
+    for path in (raw, conditioned):
+        assert (evaluate.digest(path / 'input-packet.json'), evaluate.digest(path / 'selected-inputs.json')) == frozen[path.name]
+        assert evaluate.evaluation_limits(evaluate.read(path / 'input-packet.json')) == {'generation': 120, 'whole': 570}
+    with pytest.raises(ValueError):
+        evaluate.prepare_packet('router', root, manifest, tmp_path / 'raw-16-forbidden', diagnostic_rows=16)
+
+
+def test_v3_visual_missing_public_label_classes_are_reported_not_fabricated(tmp_path, monkeypatch):
+    root, manifest, _ = diagnostic_fixture(tmp_path, monkeypatch, 'vision', missing_labels=True)
+    packet_root = tmp_path / 'broad'
+    evaluate.prepare_packet('vision', root, manifest, packet_root, schema_conditioned=True, diagnostic_rows=16)
+    packet, selected = evaluate.verify_packet(packet_root, 'vision')
+    assert packet['selected_cases'] == 16 and len({row['id'] for row in selected['inputs']}) == 16
+    assert selected['coverage']['languages'] == {'en': 8, 'de': 8}
+    assert 'visual_label' not in selected['coverage']['public_classes']
+    assert len(selected['selection_deficits']) == 2
+    assert all(row['requested_class'] == 'visual_label' for row in selected['selection_deficits'])
+    assert 'DO_NOT_COPY_HIDDEN_TARGET' not in (packet_root / 'selected-inputs.json').read_text()
+
+
+def test_v3_balanced_public_selection_does_not_depend_on_projection_answers(tmp_path, monkeypatch):
+    root, manifest_path, _ = diagnostic_fixture(tmp_path, monkeypatch)
+    first, selected = evaluate.select_diagnostic_inputs('router', root, manifest_path)
+    manifest = evaluate.read(manifest_path)
+    for split in evaluate.SPLITS:
+        relative = f'router/{split}.jsonl'
+        path = root / relative
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        for row in rows:
+            row['target'] = {'DO_NOT_USE_ORACLE': row['id'][::-1]}
+            row['completion'] = [{'role': 'assistant', 'content': 'PRIVATE TARGET VALUE'}]
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        manifest['files'][relative] = evaluate.digest(path)
+    evaluate.dump(manifest_path, manifest)
+    monkeypatch.setattr(evaluate, 'DATA_MANIFEST_SHA256', evaluate.digest(manifest_path))
+    second, changed = evaluate.select_diagnostic_inputs('router', root, manifest_path)
+    assert first == second and selected['slot_assignments'] == changed['slot_assignments']
+    assert selected['coverage'] == changed['coverage'] and selected['selection_deficits'] == changed['selection_deficits']
+
+
+def test_v3_all_32_matched_predictions_close_before_unchanged_strict_grading(tmp_path, monkeypatch):
+    root, manifest, _ = diagnostic_fixture(tmp_path, monkeypatch)
+    packet = tmp_path / 'broad'
+    evaluate.prepare_packet('router', root, manifest, packet, schema_conditioned=True, diagnostic_rows=16)
+    out = tmp_path / 'broad-predictions'
+    out.mkdir()
+    evaluate.dump(out / 'adapter-admission.json', {'synthetic_fixture_only': True})
+    calls = []
+    def generate(model, processor, task, row, mode, packet_root, seconds, **kwargs):
+        assert not (out / 'scores.json').exists()
+        calls.append((row['id'], mode))
+        return {'status': 'answered', 'output': json.dumps(TARGET)}
+    evaluate.predict_pairs('router', packet, out, object(), object(), generate=generate)
+    assert len(calls) == len(set(calls)) == 32
+    assert evaluate.read(out / 'evaluation-closed.json')['oracle_opened'] is False
+    scores = evaluate.score_closed('router', root, manifest, packet, out)
+    assert scores['aggregate']['base']['attempts'] == scores['aggregate']['adapter']['attempts'] == 16
+    assert scores['aggregate']['base']['exact_targets'] == scores['aggregate']['adapter']['exact_targets'] == 16
+    assert scores['selection_deficit'] == 0 and scores['actual_groups'] == 2 and scores['qualified'] is False
+    assert scores['end_to_end_accuracy'] is None and 'checkpoint selection' in scores['comparison_scope']
+
+
+def test_v3_remeasures_expanded_public_prompts_instead_of_copying_old_training_cap(tmp_path, monkeypatch):
+    root, manifest, _ = diagnostic_fixture(tmp_path, monkeypatch)
+    calls = []
+    class NativeTokenizer:
+        def apply_chat_template(self, turns, **kwargs):
+            assert kwargs['truncation'] is False and kwargs['add_generation_prompt'] is True
+            assert kwargs['enable_thinking'] is False
+            assert evaluate.prompting.MARKER in turns[0]['content']
+            assert 'ORACLE_VALUE_NEVER_IN_PACKET' not in json.dumps(turns)
+            calls.append(turns)
+            return {'input_ids': list(range(1153))}
+    out = tmp_path / 'measured-broad'
+    proof = evaluate.prepare_expanded_with_token_recon('router', root, manifest, out, NativeTokenizer(),
+                                                      measured_training_max=1121)
+    assert len(calls) == 16 and proof['maximum_public_input_tokens'] == 1153
+    assert proof['minimum_128_rounded_context_cap'] == 1280  # higher than old training-only 1152
+    assert evaluate.read(out / 'input-packet.json')['conditioning']['context_tokens_max'] == 1280
+    assert proof['models_loaded'] is False and proof['truncation_enabled'] is False
+    assert proof['actual_groups'] == 2 and proof['selected_cases'] == 16
 
 
 @pytest.mark.parametrize('mutation', ['assistant', 'gold_field', 'train_split', 'extra_file', 'image_bytes'])
