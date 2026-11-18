@@ -67,7 +67,8 @@ def test_new_protocol_clarifies_same_source_input_without_mutating_old_question(
 
 def test_paired_workers_get_identical_clarified_inputs_and_close_both_before_oracle(tmp_path,monkeypatch):
     data,raw,_=owned_packet(tmp_path,monkeypatch)
-    order=[];seen=[]
+    order=[]
+    seen=[]
     monkeypatch.setattr(pair.smoke,'language_warmup',lambda out:order.append('neutral') or {'status':'completed'})
     monkeypatch.setattr(pair.evaluation,'mixed_image_tool_smoke',lambda *args:order.append('wire') or {'status':'passed'})
     def attempt(case,args,selection,out):
@@ -128,9 +129,12 @@ def test_exception_in_first_condition_retained_and_second_still_runs(tmp_path,mo
 def test_cancellation_closes_all_slots_and_never_opens_oracle(tmp_path,monkeypatch,cancel_at):
     data,_,_=owned_packet(tmp_path,monkeypatch)
     def cancel(*args): raise pair.evaluation.EvaluationCancelled()
-    if cancel_at=='warmup': monkeypatch.setattr(pair.smoke,'language_warmup',cancel)
-    elif cancel_at=='wire': monkeypatch.setattr(pair.evaluation,'mixed_image_tool_smoke',cancel)
-    else: monkeypatch.setattr(pair.evaluation,'run_attempt',cancel)
+    if cancel_at=='warmup':
+        monkeypatch.setattr(pair.smoke,'language_warmup',cancel)
+    elif cancel_at=='wire':
+        monkeypatch.setattr(pair.evaluation,'mixed_image_tool_smoke',cancel)
+    else:
+        monkeypatch.setattr(pair.evaluation,'run_attempt',cancel)
     monkeypatch.setattr(pair,'score_pair',lambda *args:pytest.fail('Oracle opened despite cancellation'))
     result=pair.worker(data,tmp_path/'out')
     assert result['status']=='failed' and not result['oracle_opened']
@@ -156,7 +160,8 @@ def test_postclosure_mutation_rejected_before_gold_and_duplicate_conditions_refu
     with pytest.raises(ValueError,match='Duplicate'):
         pair.close_pair(tmp_path/'out',case,[rows[0],rows[0]])
     pair.close_pair(tmp_path/'out',case,rows)
-    with (tmp_path/'out/predictions.jsonl').open('a') as stream: stream.write('{}\n')
+    with (tmp_path/'out/predictions.jsonl').open('a') as stream:
+        stream.write('{}\n')
     monkeypatch.setattr(pair.evaluation,'source_path',lambda *args:pytest.fail('Gold opened before closure verification'))
     with pytest.raises(ValueError,match='close'):
         pair.score_pair(data,manifest,tmp_path/'out',raw,case)
