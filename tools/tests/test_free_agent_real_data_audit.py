@@ -5,7 +5,7 @@ import tarfile
 
 import pytest
 
-from tools.free_agent_real_data_audit import assert_blind_classification, canonical, file_sha, inspect_shard
+from tools.free_agent_real_data_audit import assert_blind_classification, benchmark_decoded_hash, canonical, decoded_fingerprints, file_sha, inspect_shard
 
 
 def package(tmp_path, extra=None):
@@ -65,3 +65,26 @@ def test_independent_audit_rejects_hidden_visual_class_in_text_router():
 
 def test_independent_audit_allows_bounded_class_blind_inspection():
     assert_blind_classification({'task':'classify'},{'target':{'scope':{'category':'object'}}})
+
+
+def test_decoded_exclusion_hash_matches_the_benchmark_size_prefix():
+    from PIL import Image
+    image=Image.new('RGB',(4,3),'white')
+    expected=hashlib.sha256(b'(4, 3)'+image.tobytes()).hexdigest()
+    assert benchmark_decoded_hash(image)==expected
+    assert benchmark_decoded_hash(image)!=hashlib.sha256(image.tobytes()).hexdigest()
+    assert decoded_fingerprints(image)=={
+        expected,hashlib.sha256(image.tobytes()).hexdigest(),
+        hashlib.sha256(b'(3, 4, 3)'+image.tobytes()).hexdigest()}
+
+
+def test_decoded_alias_hash_ignores_file_encoding_but_binds_dimensions():
+    from PIL import Image
+    image=Image.new('RGB',(4,3),'white')
+    png,bmp=io.BytesIO(),io.BytesIO()
+    image.save(png,format='PNG')
+    image.save(bmp,format='BMP')
+    assert hashlib.sha256(png.getvalue()).digest()!=hashlib.sha256(bmp.getvalue()).digest()
+    assert benchmark_decoded_hash(Image.open(io.BytesIO(png.getvalue())))==benchmark_decoded_hash(Image.open(io.BytesIO(bmp.getvalue())))
+    reshaped=Image.frombytes('RGB',(3,4),image.tobytes())
+    assert benchmark_decoded_hash(reshaped)!=benchmark_decoded_hash(image)

@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from tools.free_agent_data import TARGET_SCHEMA, TOOLS
+from tools.free_agent_real_data_audit import benchmark_decoded_hash, decoded_fingerprints
 
 VERSION = 'planproof-external-floorplan-qa-v1'
 RESPLAN_REVISION = 'e2b78fe069aee1ab1e1828a612743f308e3c32a7'
@@ -535,8 +536,8 @@ def build_resplan(archive, root, writer, exclusions):
         image.save(buffer,format='PNG',optimize=False)
         raw=buffer.getvalue()
         file_sha=digest(raw)
-        decoded_sha=digest(image.tobytes())
-        if file_sha in exclusions['source_sha256'] or decoded_sha in exclusions['decoded_sha256']:
+        decoded_sha=benchmark_decoded_hash(image)
+        if file_sha in exclusions['source_sha256'] or decoded_fingerprints(image) & exclusions['decoded_sha256']:
             quarantine.append({'source_id':source_id,'reason':'evaluation_image_hash'})
             continue
         if file_sha in images_seen:
@@ -660,10 +661,12 @@ def build_cad(archive, root, writer, exclusions):
         try:
             with Image.open(scratch/(stem+'.png')) as image:
                 image=image.convert('RGB')
+                if decoded_fingerprints(image) & exclusions['decoded_sha256']:
+                    raise ValueError('Original CAD image matches excluded evaluation pixels')
                 objects,transform=cad_objects(svg.read_bytes(),image.size)
                 image.thumbnail((960,960))
-                decoded=digest(image.tobytes())
-                if decoded in decoded_seen or decoded in exclusions['decoded_sha256']:
+                decoded=benchmark_decoded_hash(image)
+                if decoded in decoded_seen or decoded_fingerprints(image) & exclusions['decoded_sha256']:
                     raise ValueError('Duplicate or evaluation source image')
                 buf=io.BytesIO()
                 image.save(buf,format='PNG',optimize=False)
@@ -776,7 +779,7 @@ def validate(root):
                 if image_path not in decoded_owners:
                     with Image.open(safe_relative(root,image_path)) as image:
                         image.load()
-                        decoded_owners[image_path]=(digest(image.convert('RGB').tobytes()),split,image.size)
+                        decoded_owners[image_path]=(benchmark_decoded_hash(image),split,image.size)
                 image_sha,_,size=decoded_owners[image_path]
                 if size!=tuple(row['provenance']['image_size']):
                     raise ValueError('Image dimension mismatch')

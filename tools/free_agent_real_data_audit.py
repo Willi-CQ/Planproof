@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 import hashlib
+import io
 import json
 from pathlib import Path, PurePosixPath
 import tarfile
@@ -18,6 +19,85 @@ def file_sha(path):
         for chunk in iter(lambda:stream.read(1024*1024),b''):
             h.update(chunk)
     return h.hexdigest()
+
+
+def benchmark_decoded_hash(image):
+    """Exact qualification.records convention: size tuple then RGB pixels."""
+    return hashlib.sha256(str(image.size).encode()+image.convert('RGB').tobytes()).hexdigest()
+
+
+def decoded_fingerprints(image):
+    pixels=image.convert('RGB').tobytes()
+    return {hashlib.sha256(str(image.size).encode()+pixels).hexdigest(),
+            hashlib.sha256(pixels).hexdigest(),
+            hashlib.sha256(str((image.height,image.width,3)).encode()+pixels).hexdigest()}
+
+
+def inspect_exclusions(prompt_root, package_root, packages, exclusion_path, original_cad_archive):
+    """Read-only original and delivered-image checks against public exclusions.
+
+    Generation source4fc used an old raw-RGB convention; this additional final
+    gate checks the actual benchmark convention and native pre-resize CAD pixels.
+    """
+    from PIL import Image
+    prompt_root,package_root=Path(prompt_root),Path(package_root)
+    excluded=json.loads(Path(exclusion_path).read_text(encoding='utf-8-sig'))
+    if excluded.get('schema')!='planproof-qualification-exclusions-v1':
+        raise ValueError('Wrong exclusion metadata protocol')
+    groups=set(excluded['group_ids'])
+    source_hashes=set(excluded['source_sha256'])
+    decoded_hashes=set(excluded['decoded_sha256'])
+    sources={}
+    matches=[]
+    for split in ('train','validation','test'):
+        with (prompt_root/'qa'/f'{split}.jsonl').open(encoding='utf-8') as stream:
+            for line in stream:
+                row=json.loads(line)
+                sources[row['source_id']]=row['provenance']
+                if row['source_id'] in groups or row['group_id'] in groups:
+                    matches.append({'source_id':row['source_id'],'reason':'excluded_source_group'})
+    delivered=0
+    native_bindings={}
+    for split,p in packages.items():
+        with tarfile.open(package_root/p['path'],'r:gz') as archive:
+            for member in archive:
+                if member.name.startswith(f'images/{split}/') and member.name.endswith('.png'):
+                    raw=archive.extractfile(member).read()
+                    with Image.open(io.BytesIO(raw)) as image:
+                        decoded=decoded_fingerprints(image)
+                    if hashlib.sha256(raw).hexdigest() in source_hashes or decoded & decoded_hashes:
+                        matches.append({'image':member.name,'reason':'excluded_delivered_pixels_or_file'})
+                    delivered+=1
+                elif member.name.startswith(f'source_annotations/{split}/floorplancad-'):
+                    annotation=json.load(archive.extractfile(member))
+                    native_bindings[annotation['source_id'].split(':',1)[1]+'.png']=annotation['source_png_sha256']
+    expected_archive='02502270b69bab90b67c1a3c45e89afd31733cafe61a6389054a5d9d3122b8ef'
+    if file_sha(original_cad_archive)!=expected_archive:
+        raise ValueError('Native original CAD archive binding changed')
+    native_seen=set()
+    with tarfile.open(original_cad_archive,'r|xz') as archive:
+        for member in archive:
+            name=PurePosixPath(member.name)
+            if len(name.parts)!=1 or name.name not in native_bindings:
+                continue
+            raw=archive.extractfile(member).read()
+            if hashlib.sha256(raw).hexdigest()!=native_bindings[name.name]:
+                raise ValueError('Delivered annotation bound to wrong original CAD PNG')
+            with Image.open(io.BytesIO(raw)) as image:
+                decoded=decoded_fingerprints(image)
+            if native_bindings[name.name] in source_hashes or decoded & decoded_hashes:
+                matches.append({'source_id':'floorplancad:'+Path(member.name).stem,'reason':'excluded_original_CAD_pixels_or_file'})
+            native_seen.add(name.name)
+    if native_seen!=set(native_bindings):
+        raise ValueError('Original CAD image verification incomplete')
+    result={'status':'passed' if not matches else 'failed','source_plans':len(sources),
+            'delivered_images_checked':delivered,'native_CAD_images_checked':len(native_seen),
+            'exclusion_manifest_sha256':file_sha(exclusion_path),'overlap_matches':len(matches),
+            'matches':matches[:100],'decoded_conventions':['sha256(str(PIL.size)+RGB)','legacy sha256(RGB)','legacy sha256(str(H,W,3)+RGB)'],
+            'original_pixels_checked_before_resize':True,'semantic_cross_source_overlap_not_proven_absent':True}
+    if matches:
+        raise ValueError('Excluded evaluation source overlap detected: '+canonical(result))
+    return result
 
 
 def inspect_shard(path, split, package):
