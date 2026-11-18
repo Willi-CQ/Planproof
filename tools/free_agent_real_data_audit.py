@@ -1,0 +1,116 @@
+"""Independent read-only audit of external SFT prompts and split archives."""
+from __future__ import annotations
+
+from collections import Counter
+import hashlib
+import json
+from pathlib import Path, PurePosixPath
+import tarfile
+
+
+def canonical(value):
+    return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
+
+
+def file_sha(path):
+    h=hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for chunk in iter(lambda:stream.read(1024*1024),b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def inspect_shard(path, split, package):
+    """Verify physical split isolation, member hashes and shard manifest binding."""
+    if file_sha(path)!=package['sha256']:
+        raise ValueError('Package hash mismatch')
+    with tarfile.open(path,'r:gz') as archive:
+        members=archive.getmembers()
+        names=[m.name for m in members]
+        if len(names)!=len(set(names)) or 'manifest.json' not in names:
+            raise ValueError('Missing manifest or repeated archive path')
+        for member in members:
+            name=member.name
+            if not member.isfile() or PurePosixPath(name).is_absolute() or '..' in PurePosixPath(name).parts or '\\' in name:
+                raise ValueError('Unsafe archive member')
+            allowed=name in ('manifest.json','contracts.json',f'qa/{split}.jsonl',f'vision/{split}.jsonl',f'router/{split}.jsonl')
+            if not allowed and not name.startswith(('licenses/',f'images/{split}/',f'source_annotations/{split}/')):
+                raise ValueError('Other split or unexpected file in shard')
+        raw=archive.extractfile('manifest.json').read()
+        if hashlib.sha256(raw).hexdigest()!=package['manifest_sha256']:
+            raise ValueError('Shard manifest binding mismatch')
+        manifest=json.loads(raw)
+        if manifest['shard_split']!=split or manifest['other_split_images_or_answers_included']:
+            raise ValueError('Wrong shard scope')
+        if set(names)!={'manifest.json',*manifest['files']}:
+            raise ValueError('Archive contains unlisted or missing files')
+        for name,expected in manifest['files'].items():
+            h=hashlib.sha256()
+            with archive.extractfile(name) as stream:
+                for chunk in iter(lambda:stream.read(1024*1024),b''):
+                    h.update(chunk)
+            if h.hexdigest()!=expected:
+                raise ValueError('Packaged file bytes mismatch')
+    return {'status':'passed','split':split,'members':len(names),'other_split_files':0,
+            'all_member_hashes_verified':True,'package_sha256':package['sha256']}
+
+
+def inspect_prompts(root):
+    """Reconstruct public messages from questions, never from answer fields."""
+    root=Path(root)
+    contract=json.loads((root/'contracts.json').read_text())
+    totals=Counter()
+    distributions=Counter()
+    examples={}
+    all_router_prompts=set()
+    for split in ('train','validation','test'):
+        qa={}
+        with (root/'qa'/f'{split}.jsonl').open(encoding='utf-8') as stream:
+            for line in stream:
+                row=json.loads(line)
+                qa[row['id']]=row
+                dataset=row['provenance']['dataset']
+                distributions[f'{split}/{dataset}/{row["task"]}/{row["language"]}']+=1
+                if row['task']=='count':
+                    totals[f'{split}/zero_counts' if row['target']['value']==0 else f'{split}/positive_counts']+=1
+                if split=='train' and dataset not in examples:
+                    examples[dataset]={'id':row['id'],'question':row['question'],'target':row['target'],
+                                       'source_id':row['source_id'],'image':row['images'][0]}
+        vision_ids=set()
+        with (root/'vision'/f'{split}.jsonl').open(encoding='utf-8') as stream:
+            for line in stream:
+                row=json.loads(line)
+                source=qa[row['id']]
+                proof=source['provenance']
+                expected=[{'role':'system','content':'Return one JSON object only, without Markdown. Normative output schema: '+canonical(contract['vision_target_schema'])},
+                    {'role':'user','content':[{'type':'image'},{'type':'text','text':source['question']+'\n'+canonical({
+                        'image_size':proof['image_size'],'coordinate_frame':'image_normalized_0_1000','coverage':proof['coverage']})}]},
+                    {'role':'assistant','content':canonical(source['target'])}]
+                if row['messages']!=expected or row['images']!=source['images']:
+                    raise ValueError('Vision public prompt, target or image mismatch')
+                if row['id'] in vision_ids:
+                    raise ValueError('Repeated vision question')
+                vision_ids.add(row['id'])
+                totals[f'vision/{split}']+=1
+        if vision_ids!=set(qa):
+            raise ValueError('Missing vision questions')
+        with (root/'router'/f'{split}.jsonl').open(encoding='utf-8') as stream:
+            for line in stream:
+                row=json.loads(line)
+                source=qa[row['id']]
+                proof=source['provenance']
+                expected=[{'role':'system','content':'Choose the next observable DrawingAgent program. No Markdown. Output schema: '+canonical(contract['router_target_schema'])},
+                    {'role':'user','content':canonical({'question':source['question'],'source_kind':proof['source_kind'],
+                        'metric_scale_available':False,'native_text_available':False,'region':source['query_region']})}]
+                if row['prompt']!=expected or row['completion']!=[{'role':'assistant','content':canonical(row['target'])}]:
+                    raise ValueError('Router public prompt or exact assistant mismatch')
+                key=canonical(row['prompt'])
+                if key in all_router_prompts:
+                    raise ValueError('Router prompt repeated across corpus')
+                all_router_prompts.add(key)
+                totals[f'router/{split}']+=1
+        totals[f'qa/{split}']=len(qa)
+    return {'status':'passed','counts':dict(totals),'qa_distribution':dict(distributions),
+            'actual_training_examples':examples,'all_public_prompts_reconstructed_without_answer_fields':True,
+            'all_vision_images_match_canonical_sources':True,'router_prompt_duplicates':0,
+            'models_loaded':False,'training_performed':False,'qualified':False}

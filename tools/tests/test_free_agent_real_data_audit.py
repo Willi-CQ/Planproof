@@ -1,0 +1,58 @@
+"""Negative fixture tests for the physical train/holdout archive boundary."""
+import hashlib
+import io
+import tarfile
+
+import pytest
+
+from tools.free_agent_real_data_audit import canonical, file_sha, inspect_shard
+
+
+def package(tmp_path, extra=None):
+    path=tmp_path/'train.tar.gz'
+    data={'qa/train.jsonl':b'{}\n','contracts.json':b'{}\n'}
+    manifest={'shard_split':'train','other_split_images_or_answers_included':False,
+              'files':{k:hashlib.sha256(v).hexdigest() for k,v in data.items()}}
+    raw=canonical(manifest).encode()
+    with tarfile.open(path,'w:gz') as archive:
+        for name,value in {**data,'manifest.json':raw}.items():
+            member=tarfile.TarInfo(name)
+            member.size=len(value)
+            archive.addfile(member,io.BytesIO(value))
+        if extra:
+            member=tarfile.TarInfo(extra)
+            member.size=2
+            archive.addfile(member,io.BytesIO(b'{}'))
+    return path,{'sha256':file_sha(path),'manifest_sha256':hashlib.sha256(raw).hexdigest()}
+
+
+def test_actual_archive_contents_match_the_train_manifest(tmp_path):
+    path,receipt=package(tmp_path)
+    assert inspect_shard(path,'train',receipt)['other_split_files']==0
+
+
+@pytest.mark.parametrize('name',['qa/test.jsonl','images/validation/secret.png','../keys.json','/tmp/keys','unlisted.json'])
+def test_test_or_unlisted_files_cannot_hide_in_training_archive(tmp_path,name):
+    path,receipt=package(tmp_path,name)
+    with pytest.raises(ValueError):
+        inspect_shard(path,'train',receipt)
+
+
+def test_archive_bytes_are_bound_to_actual_package_receipt(tmp_path):
+    path,receipt=package(tmp_path)
+    receipt['sha256']='0'*64
+    with pytest.raises(ValueError,match='Package hash'):
+        inspect_shard(path,'train',receipt)
+
+
+def test_shard_manifest_bytes_are_independently_bound(tmp_path):
+    path,receipt=package(tmp_path)
+    receipt['manifest_sha256']='0'*64
+    with pytest.raises(ValueError,match='manifest binding'):
+        inspect_shard(path,'train',receipt)
+
+
+def test_wrong_split_name_is_rejected(tmp_path):
+    path,receipt=package(tmp_path)
+    with pytest.raises(ValueError):
+        inspect_shard(path,'test',receipt)
