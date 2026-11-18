@@ -140,6 +140,14 @@ def test_router_does_not_send_unsupported_fixtures_to_geometry_algorithm():
     assert data.router_target({**row,'target':{'category':'window'},'query_region':[1,2,20,30]})['steps'][0]['tool']=='crop_region'
 
 
+def test_blind_router_cannot_learn_hidden_visual_class_from_gold():
+    window={'task':'classify','target':{'category':'window'},'query_region':[10,20,30,40]}
+    toilet={**window,'target':{'category':'toilet'}}
+    assert data.router_target(window)==data.router_target(toilet)
+    assert data.router_target(window)['scope']=={'category':'object','normalized_bbox':[10,20,30,40]}
+    assert data.router_target(window)['steps'][0]['tool']=='crop_region'
+
+
 def test_actual_v2_taxonomy_cannot_turn_walls_into_doors():
     raw=svg('<path semantic-id="1" instance-id="-1" d="M1 1 L50 1"/>'
             '<path semantic-id="2" instance-id="-1" d="M1 5 L50 5"/>'

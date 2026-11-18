@@ -386,7 +386,10 @@ def make_questions(source_id, objects, coverage, rendered, seed=0, eligible_cate
 
 def router_target(row):
     kind, category = row['task'], row['target']['category']
-    scope = {'category': category}
+    # A text-only router cannot infer an unidentified object's visual class.
+    # Its next program requests a bounded inspection; only the VLM gets the
+    # class label as its target. Other templates explicitly name their class.
+    scope = {'category': 'object' if kind == 'classify' else category}
     region = row.get('query_region') or [0,0,1000,1000]
     if row.get('query_region'):
         scope['normalized_bbox'] = region

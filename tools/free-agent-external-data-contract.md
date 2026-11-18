@@ -20,6 +20,9 @@ limits, licenses and its own free compute allocation explicitly.
 - `router/{split}.jsonl`: conversational `prompt`/`completion` with actual
   DrawingAgent tool names and validated argument schemas. The router predicts a
   next program, not an answer or an invented successful tool execution.
+  For unknown-object identification, the text-only router's scope is generic
+  `object`; the visual class is supervised only in the VLM target. It must not
+  learn an unavailable visual class from hidden gold.
 - `source_annotations/{split}/`: transformed instances, source-file hashes and
   render/frame metadata for answer recomputation. Audit data is not a model input.
 - `images/{split}/`: source-bound PNGs. FloorPlanCAD annotation-overlay images
