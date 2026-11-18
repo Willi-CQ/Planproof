@@ -5,7 +5,7 @@ import tarfile
 
 import pytest
 
-from tools.free_agent_real_data_audit import canonical, file_sha, inspect_shard
+from tools.free_agent_real_data_audit import assert_blind_classification, canonical, file_sha, inspect_shard
 
 
 def package(tmp_path, extra=None):
@@ -56,3 +56,12 @@ def test_wrong_split_name_is_rejected(tmp_path):
     path,receipt=package(tmp_path)
     with pytest.raises(ValueError):
         inspect_shard(path,'test',receipt)
+
+
+def test_independent_audit_rejects_hidden_visual_class_in_text_router():
+    with pytest.raises(ValueError,match='hidden visual class'):
+        assert_blind_classification({'task':'classify'},{'target':{'scope':{'category':'window'}}})
+
+
+def test_independent_audit_allows_bounded_class_blind_inspection():
+    assert_blind_classification({'task':'classify'},{'target':{'scope':{'category':'object'}}})

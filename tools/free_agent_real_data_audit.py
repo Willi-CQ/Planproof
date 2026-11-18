@@ -99,6 +99,7 @@ def inspect_prompts(root):
                 row=json.loads(line)
                 source=qa[row['id']]
                 proof=source['provenance']
+                assert_blind_classification(source,row)
                 expected=[{'role':'system','content':'Choose the next observable DrawingAgent program. No Markdown. Output schema: '+canonical(contract['router_target_schema'])+
                            '\nAvailable tool parameter schemas: '+canonical(contract['tools'])},
                     {'role':'user','content':canonical({'question':source['question'],'source_kind':proof['source_kind'],
@@ -115,3 +116,8 @@ def inspect_prompts(root):
             'actual_training_examples':examples,'all_public_prompts_reconstructed_without_answer_fields':True,
             'all_vision_images_match_canonical_sources':True,'router_prompt_duplicates':0,
             'models_loaded':False,'training_performed':False,'qualified':False}
+
+
+def assert_blind_classification(source, router):
+    if source['task']=='classify' and router['target']['scope'].get('category')!='object':
+        raise ValueError('Text-only identification route contains a hidden visual class')
