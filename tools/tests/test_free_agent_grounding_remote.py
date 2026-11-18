@@ -71,6 +71,7 @@ def test_public_packet_contains_replayable_original_and_no_heldout_keys(tmp_path
     source = io.BytesIO()
     Image.new('RGB', (511, 231), 'white').save(source, format='PNG')
     sample = row('FloorPlanCAD', 'classify', 'en', 1)
+    sample['id'] = 'floorplancad:0000-0002-q001-en'
     sample['split'] = 'validation'
     entry = remote.write_views(sample, source.getvalue(), tmp_path)
     assert not {'target', 'objects', 'annotation_path', 'provenance'} & set(entry)
@@ -82,6 +83,9 @@ def test_public_packet_contains_replayable_original_and_no_heldout_keys(tmp_path
                                          g.choose_views(entry['context'], arm)[index], item['view']['view_id'])
             assert replay == item['view']
             assert raw == (tmp_path / item['image']).read_bytes()
+            from tools.free_agent_environment import safe_file
+            assert safe_file(tmp_path, item['image']).is_file()
+    assert safe_file(tmp_path, entry['source']).is_file()
 
 
 def test_closed_metrics_do_not_credit_supplied_classification_box():

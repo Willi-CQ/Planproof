@@ -128,7 +128,7 @@ def write_views(row, source, destination):
     # Global router contract is identical across both image-policy arms.
     prompt = corpus.public_router_prompt(row['question'], row['provenance'], row['query_region'], corpus.contract())
     entry = {key: row[key] for key in ('id', 'group_id', 'source_id', 'split', 'task', 'language')}
-    original_path = 'sources/' + row['id'] + '.png'
+    original_path = 'sources/' + rank(row['id'])[:32] + '.png'
     (destination / original_path).parent.mkdir(parents=True, exist_ok=True)
     (destination / original_path).write_bytes(source)
     entry.update(dataset=row['provenance']['dataset'], context=context, router_prompt=prompt, arms={}, source=original_path)
@@ -136,7 +136,7 @@ def write_views(row, source, destination):
         views = []
         for index, region in enumerate(g.choose_views(context, arm)):
             encoded, view = g.execute_crop(source, context, region, f'{row["id"]}-{arm}-{index}')
-            relative = 'images/' + view['view_id'] + '.png'
+            relative = 'images/' + rank(view['view_id'])[:32] + '.png'
             path = destination / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(encoded)
