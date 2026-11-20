@@ -64,8 +64,16 @@ def predict_region(args):
     model = read_model(args.model)
     with Image.open(args.image) as image:
         box = normalized_box(args.bbox, *image.size, args.units)
+        if getattr(args, "gray_model", None) and is_grayscale_page(image):
+            model = read_model(args.gray_model)
         label = predict(model, image, box)
     return {"class": label, "supplied_bbox_normalized_0_1000": box, "feature_version": FEATURE_VERSION}
+
+
+def is_grayscale_page(image):
+    """Use the grayscale head only when all three channels agree everywhere on the page."""
+    rgb = np.asarray(image.convert("RGB"))
+    return np.array_equal(rgb[:, :, 0], rgb[:, :, 1]) and np.array_equal(rgb[:, :, 1], rgb[:, :, 2])
 
 
 def training_example(row):
@@ -88,7 +96,7 @@ def training_example(row):
     return image, box, label, row["group_id"]
 
 
-def design_matrix(manifest, image_root):
+def design_matrix(manifest, image_root, grayscale=False):
     root = image_root.resolve()
     vectors, labels, groups = [], [], set()
     with manifest.open(encoding="utf-8-sig") as records:
@@ -103,7 +111,8 @@ def design_matrix(manifest, image_root):
                     raise ValueError("Image path must be relative to the image root")
                 with Image.open(path) as image:
                     box = normalized_box(region, *image.size, "normalized")
-                    vectors.append(features(image, box))
+                    raster = image.convert("L").convert("RGB") if grayscale else image
+                    vectors.append(features(raster, box))
                 labels.append(label)
                 groups.add(group)
             except (OSError, KeyError, TypeError, IndexError, ValueError) as exc:
@@ -118,7 +127,8 @@ def fit_model(args):
     from sklearn.linear_model import LogisticRegression
     import sklearn
 
-    x, labels, groups = design_matrix(args.manifest, args.image_root or args.manifest.parent)
+    grayscale = getattr(args, "grayscale", False)
+    x, labels, groups = design_matrix(args.manifest, args.image_root or args.manifest.parent, grayscale=grayscale)
     estimator = LogisticRegression(C=1, class_weight="balanced", solver="lbfgs",
                                    max_iter=500, random_state=SEED)
     with warnings.catch_warnings(record=True) as recorded:
@@ -144,7 +154,7 @@ def fit_model(args):
         with suppress(FileNotFoundError):
             temporary.unlink()
     return {"model": str(args.out), "sha256": hashlib.sha256(args.out.read_bytes()).hexdigest(),
-            "feature_version": FEATURE_VERSION, "training_examples": len(labels), "source_groups": len(groups),
+            "feature_version": FEATURE_VERSION, "grayscale_training": grayscale, "training_examples": len(labels), "source_groups": len(groups),
             "classes": estimator.classes_.tolist(), "seed": SEED, "sklearn": sklearn.__version__,
             "converged": not any(issubclass(w.category, ConvergenceWarning) for w in recorded),
             "optimizer_iterations": estimator.n_iter_.tolist(), "export_prediction_parity": True}
@@ -155,12 +165,14 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     infer = commands.add_parser("predict", help="Classify a supplied rectangular image region")
     infer.add_argument("--model", required=True, type=Path)
+    infer.add_argument("--gray-model", type=Path, help="Optional weights fitted on grayscale renders for pages with identical RGB channels")
     infer.add_argument("--image", required=True, type=Path)
     infer.add_argument("--bbox", required=True, nargs=4, type=float, metavar=("X0", "Y0", "X1", "Y1"))
     infer.add_argument("--units", choices=("normalized", "pixels"), default="normalized")
     infer.set_defaults(handler=predict_region)
     fit = commands.add_parser("fit", help="Fit the reference classifier from labeled regions")
     fit.add_argument("--manifest", required=True, type=Path)
+    fit.add_argument("--grayscale", action="store_true", help="Convert each training raster to grayscale before extracting features")
     fit.add_argument("--image-root", type=Path, help="Base for relative raster paths (default: manifest directory)")
     fit.add_argument("--out", required=True, type=Path, help="Destination NPZ, replaced after verified export")
     fit.set_defaults(handler=fit_model)
