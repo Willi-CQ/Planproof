@@ -1,0 +1,19 @@
+{
+  "original_weights_sha256": "2e8bffcc8f5bc41865f03d3b2007952e3fc00834cc552aaf54db49addae27a37",
+  "reproduced_weights_sha256": "2e8bffcc8f5bc41865f03d3b2007952e3fc00834cc552aaf54db49addae27a37",
+  "original_example_sha256": "db0397dfd12f75ac51dc1610a551a50832e195265a609b1e40caf9144720a8c0",
+  "reproduced_example_sha256": "db0397dfd12f75ac51dc1610a551a50832e195265a609b1e40caf9144720a8c0",
+  "max_abs_coefficient_delta": 0.0,
+  "same_case_predictions_and_truth": true,
+  "same_metrics": true,
+  "steps": 560,
+  "runtime_seconds": 121.7,
+  "versions": {
+    "torch": "2.11.0+cpu",
+    "numpy": "2.1.3",
+    "pillow": "13.0.0",
+    "scipy": "1.16.3"
+  },
+  "cost_eur": 0,
+  "accelerator": "CPU"
+}
