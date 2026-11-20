@@ -64,7 +64,11 @@ def predict_region(args):
     model = read_model(args.model)
     with Image.open(args.image) as image:
         box = normalized_box(args.bbox, *image.size, args.units)
-        if getattr(args, "gray_model", None) and is_grayscale_page(image):
+        if getattr(args, "style", "original") == "neutral":
+            if getattr(args, "gray_model", None):
+                raise ValueError("Choose the neutral model or supply a grayscale model for automatic routing")
+            image = neutral_resplan_render(image)
+        elif getattr(args, "gray_model", None) and is_grayscale_page(image):
             model = read_model(args.gray_model)
         label = predict(model, image, box)
     return {"class": label, "supplied_bbox_normalized_0_1000": box, "feature_version": FEATURE_VERSION}
@@ -74,6 +78,16 @@ def is_grayscale_page(image):
     """Use the grayscale head only when all three channels agree everywhere on the page."""
     rgb = np.asarray(image.convert("RGB"))
     return np.array_equal(rgb[:, :, 0], rgb[:, :, 1]) and np.array_equal(rgb[:, :, 1], rgb[:, :, 2])
+
+
+def neutral_resplan_render(image):
+    """Collapse the known PlanProof ResPlan semantic palette, preserving walls and printed text."""
+    fills = (0xe6d3b1, 0x88b4e3, 0x90c9bd, 0xc5a0d8, 0xd9b567, 0xc5d57c,
+             0xf39d82, 0xb3a899, 0xacd7a4, 0x75cbdc, 0xb65143, 0x1263a7, 0x8d4e95)
+    rgb = np.array(image.convert("RGB"))
+    code = (rgb[:, :, 0].astype(np.uint32) << 16) + (rgb[:, :, 1].astype(np.uint32) << 8) + rgb[:, :, 2]
+    rgb[np.isin(code, fills)] = 192
+    return Image.fromarray(rgb).convert("L").convert("RGB")
 
 
 def training_example(row):
@@ -96,7 +110,7 @@ def training_example(row):
     return image, box, label, row["group_id"]
 
 
-def design_matrix(manifest, image_root, grayscale=False):
+def design_matrix(manifest, image_root, grayscale=False, style="original"):
     root = image_root.resolve()
     vectors, labels, groups = [], [], set()
     with manifest.open(encoding="utf-8-sig") as records:
@@ -112,6 +126,8 @@ def design_matrix(manifest, image_root, grayscale=False):
                 with Image.open(path) as image:
                     box = normalized_box(region, *image.size, "normalized")
                     raster = image.convert("L").convert("RGB") if grayscale else image
+                    if style == "neutral":
+                        raster = neutral_resplan_render(image)
                     vectors.append(features(raster, box))
                 labels.append(label)
                 groups.add(group)
@@ -128,7 +144,10 @@ def fit_model(args):
     import sklearn
 
     grayscale = getattr(args, "grayscale", False)
-    x, labels, groups = design_matrix(args.manifest, args.image_root or args.manifest.parent, grayscale=grayscale)
+    style = getattr(args, "style", "original")
+    if grayscale and style == "neutral":
+        raise ValueError("Choose one training transformation")
+    x, labels, groups = design_matrix(args.manifest, args.image_root or args.manifest.parent, grayscale=grayscale, style=style)
     estimator = LogisticRegression(C=1, class_weight="balanced", solver="lbfgs",
                                    max_iter=500, random_state=SEED)
     with warnings.catch_warnings(record=True) as recorded:
@@ -154,7 +173,7 @@ def fit_model(args):
         with suppress(FileNotFoundError):
             temporary.unlink()
     return {"model": str(args.out), "sha256": hashlib.sha256(args.out.read_bytes()).hexdigest(),
-            "feature_version": FEATURE_VERSION, "grayscale_training": grayscale, "training_examples": len(labels), "source_groups": len(groups),
+            "feature_version": FEATURE_VERSION, "grayscale_training": grayscale, "style": style, "training_examples": len(labels), "source_groups": len(groups),
             "classes": estimator.classes_.tolist(), "seed": SEED, "sklearn": sklearn.__version__,
             "converged": not any(issubclass(w.category, ConvergenceWarning) for w in recorded),
             "optimizer_iterations": estimator.n_iter_.tolist(), "export_prediction_parity": True}
@@ -166,6 +185,7 @@ def main():
     infer = commands.add_parser("predict", help="Classify a supplied rectangular image region")
     infer.add_argument("--model", required=True, type=Path)
     infer.add_argument("--gray-model", type=Path, help="Optional weights fitted on grayscale renders for pages with identical RGB channels")
+    infer.add_argument("--style", choices=("original", "neutral"), default="original", help="Use neutral with a neutral-trained head on known PlanProof ResPlan renders")
     infer.add_argument("--image", required=True, type=Path)
     infer.add_argument("--bbox", required=True, nargs=4, type=float, metavar=("X0", "Y0", "X1", "Y1"))
     infer.add_argument("--units", choices=("normalized", "pixels"), default="normalized")
@@ -173,6 +193,7 @@ def main():
     fit = commands.add_parser("fit", help="Fit the reference classifier from labeled regions")
     fit.add_argument("--manifest", required=True, type=Path)
     fit.add_argument("--grayscale", action="store_true", help="Convert each training raster to grayscale before extracting features")
+    fit.add_argument("--style", choices=("original", "neutral"), default="original", help="Use neutral to train with the known ResPlan semantic fill colors collapsed")
     fit.add_argument("--image-root", type=Path, help="Base for relative raster paths (default: manifest directory)")
     fit.add_argument("--out", required=True, type=Path, help="Destination NPZ, replaced after verified export")
     fit.set_defaults(handler=fit_model)
