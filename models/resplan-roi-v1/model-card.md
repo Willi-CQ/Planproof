@@ -47,4 +47,6 @@ The reference RGB refit reproduced the class decisions on all 923 training rows.
 
 On a single BLAS thread, the standalone neutral refit also agreed with the evaluated neutral head on all 923 training decisions. Both got 658 training labels right. Its maximum coefficient difference was 0.0160 and maximum intercept difference was 0.2705. The archive includes the original evaluated coefficients and numerical reproduction receipts.
 
+With the original worker's default BLAS thread settings, a separate free CPU worker refitted the neutral model from the portable training archive in 287 solver iterations and reproduced its entire NPZ file byte for byte. Its SHA-256 is `882ad805d13af696bb70adade19ccc0c76e056667a954523efbc2ecd395f6081`. All coefficients and intercepts were identical. For this reference environment, leave BLAS thread settings at their worker defaults.
+
 Training and inference code is MIT licensed. The model weights and derived training data carry CC BY 4.0 with attribution. [Sources and changes](NOTICE.md)
