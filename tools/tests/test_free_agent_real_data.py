@@ -1,6 +1,9 @@
 """Remote CPU fixtures for external data scope, geometry, labels and admission."""
 import io
+import json
 import pickle
+import tarfile
+from unittest.mock import Mock
 
 import pytest
 from jsonschema import Draft202012Validator, ValidationError
@@ -11,6 +14,56 @@ from tools import free_agent_real_data as data
 
 def svg(body):
     return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'+body+'</svg>').encode()
+
+
+@pytest.mark.parametrize('blocked', ['none', 'legacy_native', 'visible_native',
+                                      'legacy_thumb', 'visible_thumb', 'legacy_png', 'visible_png'])
+def test_cad_admission_uses_visible_ink_and_honors_legacy_exclusions(tmp_path, monkeypatch, blocked):
+    from PIL import Image
+    monkeypatch.setattr(data.tempfile, 'tempdir', str(tmp_path))
+    image = Image.new('RGBA', (1200, 80), (5, 31, 19, 0))
+    image.paste((255, 0, 0, 128), (100, 10, 900, 65))
+    image.paste((20, 30, 40, 255), (1000, 10, 1150, 65))
+    png = io.BytesIO()
+    image.save(png, 'PNG')
+    archive = tmp_path/'train.tar.xz'
+    drawing = (b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 80">'
+               b'<path semantic-id="3" instance-id="1" d="M1 1 L40 1 L40 40"/></svg>')
+    with tarfile.open(archive, 'w:xz') as stream:
+        for name, content in [('0001-0002.png', png.getvalue()), ('0001-0002.svg', drawing)]:
+            entry = tarfile.TarInfo(name)
+            entry.size = len(content)
+            stream.addfile(entry, io.BytesIO(content))
+    monkeypatch.setattr(data, 'CAD_ARCHIVE_SHA256', data.digest(archive))
+    legacy = image.convert('RGB')
+    # Construct the expected visible colors independently, including 50% opacity.
+    visible = Image.new('RGB', image.size, 'white')
+    visible.paste((255, 127, 127), (100, 10, 900, 65))
+    visible.paste((20, 30, 40), (1000, 10, 1150, 65))
+    excluded = {'group_ids': set(), 'decoded_sha256': set(), 'source_sha256': set()}
+    for label, expected in [('legacy', legacy), ('visible', visible)]:
+        if blocked == label+'_native':
+            excluded['decoded_sha256'].add(data.benchmark_decoded_hash(expected))
+        expected.thumbnail((960, 960))
+        if blocked == label+'_thumb':
+            excluded['decoded_sha256'].add(data.benchmark_decoded_hash(expected))
+        if blocked == label+'_png':
+            encoded = io.BytesIO()
+            expected.save(encoded, 'PNG', optimize=False)
+            excluded['source_sha256'].add(data.digest(encoded.getvalue()))
+    writer = Mock()
+    result = data.build_cad(archive, tmp_path, writer, excluded)
+    if blocked != 'none':
+        assert len(result['quarantine']) == 1
+        writer.add.assert_not_called()
+        return
+    assert result['quarantine'] == []
+    writer.add.assert_called_once()
+    with Image.open(tmp_path/writer.add.call_args.args[3]) as actual:
+        assert actual.size == visible.size and actual.convert('RGB').tobytes() == visible.tobytes()
+    annotation = json.loads((tmp_path/writer.add.call_args.args[5]['annotation_path']).read_bytes())
+    assert annotation['source_png_sha256'] == data.digest(png.getvalue())
+    assert annotation['raster_policy'] == data.CAD_RASTER_POLICY
 
 
 def test_instances_are_not_primitive_counts():

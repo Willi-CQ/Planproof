@@ -33,6 +33,42 @@ def decoded_fingerprints(image):
             hashlib.sha256(str((image.height,image.width,3)).encode()+pixels).hexdigest()}
 
 
+CAD_RASTER_POLICY = 'white-alpha-before-resize-v1'
+
+
+def visible_rgb(image):
+    """Flatten the visible image onto white, including PNG palette/color keys."""
+    from PIL import Image
+    if not ({'A', 'a'} & set(image.getbands()) or 'transparency' in image.info):
+        return image.convert('RGB')
+    rgba = image.convert('RGBA')
+    page = Image.new('RGB', rgba.size, 'white')
+    page.paste(rgba, mask=rgba.getchannel('A'))
+    return page
+
+
+def prepare_cad_pixels(image):
+    """Return the visible, resized PNG and exclusion aliases for both raster policies."""
+    visible = visible_rgb(image)
+    variants = [visible]
+    if 'transparency' in image.info or {'A', 'a'} & set(image.getbands()):
+        variants.append(image.convert('RGB'))
+    decoded, encoded = set(), set()
+    for index, rgb in enumerate(variants):
+        decoded.update(decoded_fingerprints(rgb))
+        original_size = rgb.size
+        rgb.thumbnail((960, 960))
+        if rgb.size != original_size:
+            decoded.update(decoded_fingerprints(rgb))
+        output = io.BytesIO()
+        rgb.save(output, format='PNG', optimize=False)
+        raw = output.getvalue()
+        encoded.add(hashlib.sha256(raw).hexdigest())
+        if index == 0:
+            visible_png = raw
+    return visible_png, decoded, encoded
+
+
 def inspect_exclusions(prompt_root, package_root, packages, exclusion_path, original_cad_archive):
     """Read-only original and delivered-image checks against public exclusions.
 
@@ -58,6 +94,7 @@ def inspect_exclusions(prompt_root, package_root, packages, exclusion_path, orig
                     matches.append({'source_id':row['source_id'],'reason':'excluded_source_group'})
     delivered=0
     native_bindings={}
+    delivered_cad={}
     for split,p in packages.items():
         with tarfile.open(package_root/p['path'],'r:gz') as archive:
             for member in archive:
@@ -65,12 +102,15 @@ def inspect_exclusions(prompt_root, package_root, packages, exclusion_path, orig
                     raw=archive.extractfile(member).read()
                     with Image.open(io.BytesIO(raw)) as image:
                         decoded=decoded_fingerprints(image)
+                        filename=PurePosixPath(member.name).name
+                        if filename.startswith('floorplancad-'):
+                            delivered_cad[filename.removeprefix('floorplancad-')]=benchmark_decoded_hash(visible_rgb(image))
                     if hashlib.sha256(raw).hexdigest() in source_hashes or decoded & decoded_hashes:
                         matches.append({'image':member.name,'reason':'excluded_delivered_pixels_or_file'})
                     delivered+=1
                 elif member.name.startswith(f'source_annotations/{split}/floorplancad-'):
                     annotation=json.load(archive.extractfile(member))
-                    native_bindings[annotation['source_id'].split(':',1)[1]+'.png']=annotation['source_png_sha256']
+                    native_bindings[annotation['source_id'].split(':',1)[1]+'.png']=(annotation['source_png_sha256'],annotation.get('raster_policy'))
     expected_archive='02502270b69bab90b67c1a3c45e89afd31733cafe61a6389054a5d9d3122b8ef'
     if file_sha(original_cad_archive)!=expected_archive:
         raise ValueError('Native original CAD archive binding changed')
@@ -81,11 +121,16 @@ def inspect_exclusions(prompt_root, package_root, packages, exclusion_path, orig
             if len(name.parts)!=1 or name.name not in native_bindings:
                 continue
             raw=archive.extractfile(member).read()
-            if hashlib.sha256(raw).hexdigest()!=native_bindings[name.name]:
+            source_hash, policy = native_bindings[name.name]
+            if hashlib.sha256(raw).hexdigest()!=source_hash:
                 raise ValueError('Delivered annotation bound to wrong original CAD PNG')
             with Image.open(io.BytesIO(raw)) as image:
-                decoded=decoded_fingerprints(image)
-            if native_bindings[name.name] in source_hashes or decoded & decoded_hashes:
+                visible_png, decoded, encoded = prepare_cad_pixels(image)
+            if policy is not None:
+                with Image.open(io.BytesIO(visible_png)) as expected:
+                    if policy!=CAD_RASTER_POLICY or delivered_cad.get(name.name)!=benchmark_decoded_hash(expected):
+                        raise ValueError('Delivered CAD raster differs from registered rendering of original')
+            if source_hash in source_hashes or encoded & source_hashes or decoded & decoded_hashes:
                 matches.append({'source_id':'floorplancad:'+Path(member.name).stem,'reason':'excluded_original_CAD_pixels_or_file'})
             native_seen.add(name.name)
     if native_seen!=set(native_bindings):
@@ -96,6 +141,7 @@ def inspect_exclusions(prompt_root, package_root, packages, exclusion_path, orig
             'delivered_images_checked':delivered,'native_CAD_images_checked':len(native_seen),
             'exclusion_manifest_sha256':file_sha(exclusion_path),'overlap_matches':len(matches),
             'matches':matches[:100],'decoded_conventions':['sha256(str(PIL.size)+RGB)','legacy sha256(RGB)','legacy sha256(str(H,W,3)+RGB)'],
+            'CAD_raster_policies_checked':['legacy_drop_alpha',CAD_RASTER_POLICY],
             'original_pixels_checked_before_resize':True,'semantic_cross_source_overlap_not_proven_absent':True}
     if matches:
         raise ValueError('Excluded evaluation source overlap detected: '+canonical(result))

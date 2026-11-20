@@ -14,6 +14,7 @@ from tools import free_agent_train as training
 from tools.free_agent_adapter_evaluate_remote import load_model, native_generation_tokens
 from tools.free_agent_external_remote import mask_admission, mounted, processor_for
 from tools.free_agent_grounding_remote import read
+from tools.free_agent_real_data_audit import CAD_RASTER_POLICY
 
 
 def verify_prepared():
@@ -106,7 +107,18 @@ def independent_bank_audit(root):
             if env.digest(source_path) != expected_hash or env.digest(root / row['images'][0]) != view['raster_sha256']:
                 raise ValueError('Training source/crop bytes changed')
             with Image.open(source_path) as original, Image.open(root / row['images'][0]) as crop:
-                pixels = original.convert('RGB').crop(view['pixel_bbox'])
+                region = original.crop(view['pixel_bbox'])
+                policy = view.get('raster_policy')
+                if policy == CAD_RASTER_POLICY:
+                    # Independent oracle for newly prepared crops, including PNG color keys.
+                    rgba = region.convert('RGBA')
+                    white = Image.new('RGBA', rgba.size, 'white')
+                    pixels = Image.alpha_composite(white, rgba).convert('RGB')
+                elif policy is None:
+                    # Historical archives identified by their receipts used discarded alpha.
+                    pixels = region.convert('RGB')
+                else:
+                    raise ValueError('Unknown training crop raster policy')
                 if pixels.size != crop.size or pixels.tobytes() != crop.convert('RGB').tobytes():
                     raise ValueError('Training crop pixels differ from independently sliced original')
                 w, h = original.size

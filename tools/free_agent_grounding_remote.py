@@ -17,6 +17,7 @@ from tools import free_agent_environment as env
 from tools import free_agent_external as data
 from tools import free_agent_grounding as g
 from tools import free_agent_real_data as corpus
+from tools.free_agent_real_data_audit import visible_rgb
 from tools.free_agent_external_remote import mounted
 
 SEED = 'grounding-v2-frozen-20261118'
@@ -260,7 +261,7 @@ def training_bank(plans, root, originals, out):
 def reviewer_overlay(raw, objects, view, out, identity):
     from PIL import Image, ImageDraw
     with Image.open(io.BytesIO(raw)) as image:
-        image = image.convert('RGB')
+        image = visible_rgb(image)
         image.thumbnail((1000, 1000))
         draw = ImageDraw.Draw(image)
         for obj in objects:

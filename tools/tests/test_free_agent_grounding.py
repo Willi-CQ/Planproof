@@ -142,6 +142,25 @@ def test_real_pixels_and_nonsquare_source_round_trip():
     assert view['crop_to_source_pixels'][0][2] == view['pixel_bbox'][0]
 
 
+def test_crop_resolves_palette_transparency_in_native_page_coordinates():
+    from PIL import Image
+    page = Image.new('P', (803, 407), 0)
+    page.putpalette([0, 40, 100, 40, 80, 120, 8, 7, 6] + [0] * (768-9))
+    page.putpixel((120, 100), 1)
+    page.putpixel((121, 100), 2)
+    output = io.BytesIO()
+    page.save(output, 'PNG', transparency=bytes([0,128,255]))
+    raw = output.getvalue()
+    crop, view = g.execute_crop(raw, bound_context(raw), [100, 200, 500, 800], 'palette')
+    with Image.open(io.BytesIO(crop)) as visible:
+        left, top = view['pixel_bbox'][:2]
+        assert visible.getpixel((119-left, 100-top)) == (255,255,255)
+        assert visible.getpixel((120-left, 100-top)) == (147,167,187)
+        assert visible.getpixel((121-left, 100-top)) == (8,7,6)
+    assert view['source_image_sha256'] == g.sha(raw)
+    assert view['raster_policy'] == g.CAD_RASTER_POLICY
+
+
 def test_changed_raster_is_rejected():
     raw = image_source()
     public = bound_context(raw)

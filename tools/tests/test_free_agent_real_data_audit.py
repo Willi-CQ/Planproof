@@ -96,7 +96,15 @@ def exclusion_fixture(tmp_path,monkeypatch,which):
     from PIL import Image
     from tools import free_agent_real_data_audit as audit
     original=Image.new('RGB',(4,3),'white')
+    if which.startswith('alpha_'):
+        original=Image.new('RGBA',(1200,80),(4,8,12,0))
+        original.paste((0,128,255,128),(300,20,900,60))
     delivered=original.resize((2,2))
+    tagged=which in ('alpha_equal','alpha_wrong')
+    if tagged:
+        delivered=(Image.alpha_composite(Image.new('RGBA',original.size,'white'),original).convert('RGB')
+                   if which=='alpha_equal' else original.convert('RGB'))
+        delivered.thumbnail((960,960))
     original_bytes,delivered_bytes=io.BytesIO(),io.BytesIO()
     original.save(original_bytes,format='PNG')
     delivered.save(delivered_bytes,format='PNG')
@@ -110,9 +118,11 @@ def exclusion_fixture(tmp_path,monkeypatch,which):
         name=split+'.tar.gz'
         with tarfile.open(tmp_path/name,'w:gz') as archive:
             if split=='train':
-                data={'images/train/a.png':delivered_bytes.getvalue(),
-                    'source_annotations/train/floorplancad-0000-0001.json':json.dumps({
-                        'source_id':row['source_id'],'source_png_sha256':hashlib.sha256(original_bytes.getvalue()).hexdigest()}).encode()}
+                metadata={'source_id':row['source_id'],'source_png_sha256':hashlib.sha256(original_bytes.getvalue()).hexdigest()}
+                if tagged:
+                    metadata['raster_policy']=audit.CAD_RASTER_POLICY
+                data={'images/train/floorplancad-0000-0001.png':delivered_bytes.getvalue(),
+                    'source_annotations/train/floorplancad-0000-0001.json':json.dumps(metadata).encode()}
                 for path,raw in data.items():
                     member=tarfile.TarInfo(path)
                     member.size=len(raw)
@@ -135,13 +145,21 @@ def exclusion_fixture(tmp_path,monkeypatch,which):
         excluded=[benchmark_decoded_hash(delivered)]
     elif which=='native_legacy':
         excluded=[hashlib.sha256(original.tobytes()).hexdigest()]
+    elif which.startswith('alpha_') and not tagged:
+        raw = original.convert('RGB')
+        if which.startswith('alpha_visible_'):
+            raw = Image.alpha_composite(Image.new('RGBA',original.size,'white'),original).convert('RGB')
+        if which.endswith('_thumb'):
+            raw.thumbnail((960,960))
+        excluded = [benchmark_decoded_hash(raw)]
     path=tmp_path/'exclusions.json'
     path.write_text(json.dumps({'schema':'planproof-qualification-exclusions-v1',
         'group_ids':[],'source_sha256':[],'decoded_sha256':excluded}))
     return lambda:audit.inspect_exclusions(prompt,tmp_path,packages,path,native)
 
 
-@pytest.mark.parametrize('which',['native','native_legacy'])
+@pytest.mark.parametrize('which',['native','native_legacy','alpha_legacy_native','alpha_visible_native',
+                                  'alpha_legacy_thumb','alpha_visible_thumb'])
 def test_excluded_native_pixels_cannot_be_hidden_by_resizing(tmp_path,monkeypatch,which):
     run=exclusion_fixture(tmp_path,monkeypatch,which)
     with pytest.raises(ValueError,match='excluded_original_CAD_pixels_or_file'):
@@ -158,3 +176,12 @@ def test_clean_native_and_delivered_pixel_cohort_passes(tmp_path,monkeypatch):
     result=exclusion_fixture(tmp_path,monkeypatch,'clean')()
     assert result['overlap_matches']==0
     assert result['native_CAD_images_checked']==result['delivered_images_checked']==1
+
+
+def test_audit_rejects_discarded_alpha_in_newly_prepared_package(tmp_path,monkeypatch):
+    with pytest.raises(ValueError,match='registered rendering'):
+        exclusion_fixture(tmp_path,monkeypatch,'alpha_wrong')()
+
+
+def test_audit_accepts_visible_pixels_in_newly_prepared_package(tmp_path,monkeypatch):
+    assert exclusion_fixture(tmp_path,monkeypatch,'alpha_equal')()['overlap_matches']==0

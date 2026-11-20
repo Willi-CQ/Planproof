@@ -16,13 +16,14 @@ from pathlib import Path, PurePosixPath
 import pickle
 import re
 import tarfile
+import tempfile
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
 from tools.free_agent_data import TARGET_SCHEMA, TOOLS
-from tools.free_agent_real_data_audit import benchmark_decoded_hash, decoded_fingerprints
+from tools.free_agent_real_data_audit import CAD_RASTER_POLICY, benchmark_decoded_hash, decoded_fingerprints, prepare_cad_pixels
 
 VERSION = 'planproof-external-floorplan-qa-v1'
 RESPLAN_REVISION = 'e2b78fe069aee1ab1e1828a612743f308e3c32a7'
@@ -634,7 +635,7 @@ def build_cad(archive, root, writer, exclusions):
     from PIL import Image
     if digest(Path(archive))!=CAD_ARCHIVE_SHA256:
         raise ValueError('Official training archive changed')
-    scratch=Path('/tmp/planproof-real-cad-source')
+    scratch=Path(tempfile.gettempdir())/'planproof-real-cad-source'
     if scratch.exists():
         raise ValueError('Fresh CAD staging directory required')
     scratch.mkdir()
@@ -659,18 +660,13 @@ def build_cad(archive, root, writer, exclusions):
             continue
         try:
             with Image.open(scratch/(stem+'.png')) as image:
-                image=image.convert('RGB')
-                if decoded_fingerprints(image) & exclusions['decoded_sha256']:
-                    raise ValueError('Original CAD image matches excluded evaluation pixels')
                 objects,transform=cad_objects(svg.read_bytes(),image.size)
-                image.thumbnail((960,960))
-                decoded=benchmark_decoded_hash(image)
-                if decoded in decoded_seen or decoded_fingerprints(image) & exclusions['decoded_sha256']:
-                    raise ValueError('Duplicate or evaluation source image')
-                buf=io.BytesIO()
-                image.save(buf,format='PNG',optimize=False)
-                raw=buf.getvalue()
-            if digest(raw) in exclusions['source_sha256'] or digest(scratch/(stem+'.png')) in exclusions['source_sha256']:
+                raw, pixel_aliases, file_aliases=prepare_cad_pixels(image)
+            with Image.open(io.BytesIO(raw)) as prepared:
+                decoded=benchmark_decoded_hash(prepared)
+            if decoded in decoded_seen or pixel_aliases & exclusions['decoded_sha256']:
+                raise ValueError('Duplicate or evaluation source image')
+            if file_aliases & exclusions['source_sha256'] or digest(scratch/(stem+'.png')) in exclusions['source_sha256']:
                 raise ValueError('Evaluation source file hash')
         except (ValueError,KeyError,FileNotFoundError,ET.ParseError) as exc:
             quarantine.append({'source_id':source_id,'reason':'CAD_admission','detail':str(exc)})
@@ -683,7 +679,7 @@ def build_cad(archive, root, writer, exclusions):
         annotation_path=f'source_annotations/{split}/floorplancad-{stem}.json'
         dump(Path(root)/annotation_path,{'source_id':source_id,'objects':objects,'transform':transform,
             'source_svg_sha256':digest(svg),'source_png_sha256':digest(scratch/(stem+'.png')),
-            'publisher_archive':'train-00.tar.xz','taxonomy_source':CAD_TAXONOMY_URL})
+            'publisher_archive':'train-00.tar.xz','raster_policy':CAD_RASTER_POLICY,'taxonomy_source':CAD_TAXONOMY_URL})
         proof={'dataset':'FloorPlanCAD','dataset_revision':'official-train-00-'+CAD_ARCHIVE_SHA256[:16],
                'archive_sha256':CAD_ARCHIVE_SHA256,'source_url':CAD_URL,'license':'CC-BY-NC-4.0 annotations; underlying drawing rights separately retained',
                'source_kind':'publisher_CAD_raster','coverage':'publisher_annotations','annotation_path':annotation_path,

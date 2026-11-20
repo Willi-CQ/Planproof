@@ -15,6 +15,7 @@ import re
 
 from tools.free_agent_data import TARGET_SCHEMA, TOOLS
 from tools.free_agent_real_data import ANSWER_SCHEMA, CAD_CLASSES, DE, RENDER_PALETTE, ROOMS, canonical
+from tools.free_agent_real_data_audit import CAD_RASTER_POLICY, visible_rgb
 
 PROTOCOL = 'planproof-public-compiler-crops-v2'
 CATEGORIES = tuple(sorted({*ROOMS, *(CAD_CLASSES[i] for i in range(1, 31)),
@@ -280,12 +281,12 @@ def execute_crop(source, context, region, view_id):
         if list(image.size) != context['image_size']:
             raise ValueError('Source dimensions changed')
         bounds = pixel_bounds(region, image.size)
-        pixels = image.convert('RGB').crop(bounds)
+        pixels = visible_rgb(image.crop(bounds))
         encoded = io.BytesIO()
         pixels.save(encoded, format='PNG')
         original_size = image.size
     return encoded.getvalue(), {'view_id': view_id, 'source_id': context['source_id'],
-                               'source_image_sha256': context['source_image_sha256'],
+                               'source_image_sha256': context['source_image_sha256'], 'raster_policy': CAD_RASTER_POLICY,
                                'source_image_size': list(original_size), 'pixel_bbox': bounds,
                                'source_bbox': source_box(bounds, original_size), 'image_size': list(pixels.size),
                                'raster_sha256': sha(encoded.getvalue()), 'coordinate_frame': 'crop_normalized_0_1000',
