@@ -1,0 +1,112 @@
+{
+  "arms": {
+    "agreement": {
+      "exact_count": 0,
+      "fn": 4,
+      "fp": 0,
+      "grounded_exact": 0,
+      "outside": 0,
+      "pairs": [],
+      "proposed": 0,
+      "queries": 1,
+      "reference": 4,
+      "tp": 0
+    },
+    "eteks": {
+      "exact_count": 0,
+      "fn": 1,
+      "fp": 2,
+      "grounded_exact": 0,
+      "outside": 0,
+      "pairs": [
+        [
+          0,
+          3,
+          0.7397248720033803
+        ],
+        [
+          1,
+          0,
+          0.7334884596994562
+        ],
+        [
+          3,
+          1,
+          0.6040822061042112
+        ]
+      ],
+      "proposed": 5,
+      "queries": 1,
+      "reference": 4,
+      "tp": 3
+    },
+    "given_example_additional_only": {
+      "exact_count": 0,
+      "fn": 1,
+      "fp": 2,
+      "grounded_exact": 0,
+      "outside": 0,
+      "pairs": [
+        [
+          0,
+          0,
+          0.7160236225832243
+        ],
+        [
+          2,
+          2,
+          0.509975094144621
+        ]
+      ],
+      "proposed": 4,
+      "queries": 1,
+      "reference": 3,
+      "tp": 2
+    },
+    "original_tiled": {
+      "exact_count": 0,
+      "fn": 4,
+      "fp": 3,
+      "grounded_exact": 0,
+      "outside": 0,
+      "pairs": [],
+      "proposed": 3,
+      "queries": 1,
+      "reference": 4,
+      "tp": 0
+    },
+    "supported_auto": {
+      "exact_count": 0,
+      "fn": 4,
+      "fp": 0,
+      "grounded_exact": 0,
+      "outside": 0,
+      "pairs": [],
+      "proposed": 0,
+      "queries": 1,
+      "reference": 4,
+      "tp": 0
+    },
+    "top_agreement_all_repeats": {
+      "exact_count": 0,
+      "fn": 4,
+      "fp": 0,
+      "grounded_exact": 0,
+      "outside": 0,
+      "pairs": [],
+      "proposed": 0,
+      "queries": 1,
+      "reference": 4,
+      "tp": 0
+    }
+  },
+  "assisted": "9da8f788ec6ce16910e8c2a8ba2d7e07a5f7bf150527dc44a07560c7368abe27",
+  "blind": "372c0eb7c98765a145f080688cff12eafee3ce1746bcbd07b7a6885b600b6094",
+  "cost_eur": 0,
+  "human_reviewed": false,
+  "objects": 4,
+  "provided_example_count": 1,
+  "references_sha256": "e7f020dcea554a14128e6ac0c9ca034a8e52bf6fe74ee749b3545c60d2ed6388",
+  "registration": "8ffcd2ca697c97dacacb3fa4b4167ff2da4b346b53da7643f6911ba991bde679",
+  "source": "88e8f8a2cf483a94b71714a490df119c75a1ae8ce7ba3d8b0f7dd1f49a0e4325"
+}

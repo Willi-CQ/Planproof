@@ -1,0 +1,70 @@
+{
+  "geometric_verifier": {
+    "predictions": "0f9d5afa374b17b135413226b8889cd1397882509b93bddce74fbbd7ca730c05",
+    "scores": {
+      "whole": {
+        "arch01": {
+          "reference": 5,
+          "proposed": 0,
+          "tp": 0,
+          "fp": 0,
+          "fn": 5,
+          "exact_count": 0,
+          "grounded_exact": 0,
+          "queries": 1,
+          "pairs": [],
+          "outside": 0
+        },
+        "arch02": {
+          "reference": 6,
+          "proposed": 0,
+          "tp": 0,
+          "fp": 0,
+          "fn": 6,
+          "exact_count": 0,
+          "grounded_exact": 0,
+          "queries": 1,
+          "pairs": [],
+          "outside": 0
+        }
+      },
+      "tiled": {
+        "arch01": {
+          "reference": 5,
+          "proposed": 11,
+          "tp": 0,
+          "fp": 11,
+          "fn": 5,
+          "exact_count": 0,
+          "grounded_exact": 0,
+          "queries": 1,
+          "pairs": [],
+          "outside": 0
+        },
+        "arch02": {
+          "reference": 6,
+          "proposed": 6,
+          "tp": 2,
+          "fp": 4,
+          "fn": 4,
+          "exact_count": 1,
+          "grounded_exact": 0,
+          "queries": 1,
+          "pairs": [
+            [
+              3,
+              2,
+              0.5425185328056747
+            ],
+            [
+              4,
+              1,
+              0.7308194842339574
+            ]
+          ],
+          "outside": 0
+        }
+      }
+    }
+  }
+}

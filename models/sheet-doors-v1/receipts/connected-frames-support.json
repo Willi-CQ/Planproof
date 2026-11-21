@@ -1,0 +1,141 @@
+{
+  "split": "support",
+  "score_rule": "unique exact printed ID + same referenced box IoU >= 0.50; printed duplicate IDs receive no match",
+  "input_predictions_sha256": "4b2412c22f9114f3baa09229462db298e0668c66b87f09ab4ce17c58fbcaae79",
+  "reference_sha256": "50804646145a04fd4fffdf5d02ff491cd8fbec02853a76d0fee5a86bc05a42c9",
+  "references": 12,
+  "exact_unique_ids": 12,
+  "extra_or_duplicate_ids": 0,
+  "asserted": 11,
+  "matched": 11,
+  "wrong_asserted": 0,
+  "abstained": 1,
+  "all_asserted_axis_within_5deg": 11,
+  "all_asserted_length_within_10pct": 11,
+  "median_relative_width_error": 3.6245273338231243e-07,
+  "median_bearing_error_deg": 0.0,
+  "cases": [
+    {
+      "page": "support01",
+      "mark": "D1",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99999156,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 3.6245273338231243e-07,
+      "quality": "supported_jambs_and_leaf"
+    },
+    {
+      "page": "support01",
+      "mark": "D2",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99999249,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 8.612738122693031e-08,
+      "quality": "supported_jambs_and_leaf"
+    },
+    {
+      "page": "support01",
+      "mark": "D3",
+      "correct_unique_id": true,
+      "proposed": false,
+      "iou": 0.0,
+      "bearing_error_deg": null,
+      "relative_width_error": null,
+      "quality": "ambiguous"
+    },
+    {
+      "page": "support01",
+      "mark": "D4",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99999244,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 5.524455222172264e-07,
+      "quality": "supported_jambs_and_leaf"
+    },
+    {
+      "page": "support01",
+      "mark": "D5",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99999204,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 8.612738289226485e-08,
+      "quality": "supported_jambs_and_leaf"
+    },
+    {
+      "page": "support01",
+      "mark": "D6",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99999017,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 8.612738289226485e-08,
+      "quality": "supported_jambs_and_leaf"
+    },
+    {
+      "page": "support01",
+      "mark": "D0",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99998502,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 2.7873956542912026e-07,
+      "quality": "supported_jambs_and_leaf"
+    },
+    {
+      "page": "support01",
+      "mark": "D7",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99996618,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 4.0384192345754855e-07,
+      "quality": "supported_jambs_and_leaf"
+    },
+    {
+      "page": "support01",
+      "mark": "D8",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99997789,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 1.5560324165830863e-06,
+      "quality": "supported_jambs_and_leaf"
+    },
+    {
+      "page": "support01",
+      "mark": "D9",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99999034,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 1.3317426892367479e-06,
+      "quality": "supported_jambs_and_leaf"
+    },
+    {
+      "page": "support01",
+      "mark": "D10",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99998756,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 1.5459876467893707e-06,
+      "quality": "supported_jambs_and_leaf"
+    },
+    {
+      "page": "support02",
+      "mark": "D1",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99997487,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 2.642084333537298e-07,
+      "quality": "supported_jambs_and_leaf"
+    }
+  ],
+  "paid_eur": 0,
+  "independent_human_review": false
+}

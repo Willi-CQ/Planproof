@@ -1,0 +1,173 @@
+{
+  "sheets": [
+    {
+      "id": "support01",
+      "opening_reference": 11,
+      "reference_singles": 11,
+      "swing_proposed": 0,
+      "swing_tp": 0,
+      "swing_fp": 0,
+      "marked_proposed": 11,
+      "correct_ids": 11,
+      "extra_or_duplicate_ids": 0,
+      "correct_id_near": 11,
+      "correct_id_and_footprint": 5,
+      "profiles_proposed": 8,
+      "unlabelled_profile_matches": 5,
+      "ambiguous": 3,
+      "unresolved": 0,
+      "evidence_backed_leaf_classifications": 0
+    },
+    {
+      "id": "support02",
+      "opening_reference": 1,
+      "reference_singles": 0,
+      "swing_proposed": 0,
+      "swing_tp": 0,
+      "swing_fp": 0,
+      "marked_proposed": 1,
+      "correct_ids": 1,
+      "extra_or_duplicate_ids": 0,
+      "correct_id_near": 1,
+      "correct_id_and_footprint": 0,
+      "profiles_proposed": 0,
+      "unlabelled_profile_matches": 0,
+      "ambiguous": 0,
+      "unresolved": 1,
+      "evidence_backed_leaf_classifications": 0
+    }
+  ],
+  "totals": {
+    "opening_reference": 12,
+    "reference_singles": 11,
+    "swing_proposed": 0,
+    "swing_tp": 0,
+    "swing_fp": 0,
+    "marked_proposed": 12,
+    "correct_ids": 12,
+    "extra_or_duplicate_ids": 0,
+    "correct_id_near": 12,
+    "correct_id_and_footprint": 5,
+    "profiles_proposed": 8,
+    "unlabelled_profile_matches": 5,
+    "ambiguous": 3,
+    "unresolved": 1,
+    "evidence_backed_leaf_classifications": 0
+  },
+  "closed_sha256": "e6df092afeb9fd86a7214c3a55a9d3d0ed088ec4fcb552880aa61df17c225a4f",
+  "keys_sha256": "50804646145a04fd4fffdf5d02ff491cd8fbec02853a76d0fee5a86bc05a42c9",
+  "matched_ids": [
+    {
+      "page": "support01",
+      "mark": "D1",
+      "reference_role": "single_door",
+      "anchor_distance_pt": 0.8432500003706018,
+      "anchor_distance_opening_lengths": 0.024789987002215207,
+      "profile_iou": 0.0,
+      "status": "profile"
+    },
+    {
+      "page": "support01",
+      "mark": "D2",
+      "reference_role": "single_door",
+      "anchor_distance_pt": 0.8432500003706018,
+      "anchor_distance_opening_lengths": 0.024789987002215227,
+      "profile_iou": 0.0,
+      "status": "ambiguous"
+    },
+    {
+      "page": "support01",
+      "mark": "D3",
+      "reference_role": "single_door",
+      "anchor_distance_pt": 0.8432500003706018,
+      "anchor_distance_opening_lengths": 0.021248555825697638,
+      "profile_iou": 0.0,
+      "status": "profile"
+    },
+    {
+      "page": "support01",
+      "mark": "D4",
+      "reference_role": "single_door",
+      "anchor_distance_pt": 0.8432500003706018,
+      "anchor_distance_opening_lengths": 0.021248555825697606,
+      "profile_iou": 0.0,
+      "status": "ambiguous"
+    },
+    {
+      "page": "support01",
+      "mark": "D5",
+      "reference_role": "single_door",
+      "anchor_distance_pt": 0.8432500033353216,
+      "anchor_distance_opening_lengths": 0.024789987089372453,
+      "profile_iou": 0.0,
+      "status": "ambiguous"
+    },
+    {
+      "page": "support01",
+      "mark": "D6",
+      "reference_role": "single_door",
+      "anchor_distance_pt": 0.8432500003706018,
+      "anchor_distance_opening_lengths": 0.024789987002215186,
+      "profile_iou": 0.0,
+      "status": "profile"
+    },
+    {
+      "page": "support01",
+      "mark": "D0",
+      "reference_role": "single_door",
+      "anchor_distance_pt": 0.8432000014824722,
+      "anchor_distance_opening_lengths": 0.027042022298202174,
+      "profile_iou": 0.5939039285632561,
+      "status": "profile"
+    },
+    {
+      "page": "support01",
+      "mark": "D7",
+      "reference_role": "single_door",
+      "anchor_distance_pt": 0.8432500003706018,
+      "anchor_distance_opening_lengths": 0.03305333219806529,
+      "profile_iou": 0.577811052831977,
+      "status": "profile"
+    },
+    {
+      "page": "support01",
+      "mark": "D8",
+      "reference_role": "single_door",
+      "anchor_distance_pt": 0.843225001482422,
+      "anchor_distance_opening_lengths": 0.033052287524519885,
+      "profile_iou": 0.5777419777282832,
+      "status": "profile"
+    },
+    {
+      "page": "support01",
+      "mark": "D9",
+      "reference_role": "single_door",
+      "anchor_distance_pt": 0.8432000000000244,
+      "anchor_distance_opening_lengths": 0.03718272097084404,
+      "profile_iou": 0.5666327610847334,
+      "status": "profile"
+    },
+    {
+      "page": "support01",
+      "mark": "D10",
+      "reference_role": "single_door",
+      "anchor_distance_pt": 0.8432000003706364,
+      "anchor_distance_opening_lengths": 0.037182802969978015,
+      "profile_iou": 0.5666340104321171,
+      "status": "profile"
+    },
+    {
+      "page": "support02",
+      "mark": "D1",
+      "reference_role": "sliding",
+      "anchor_distance_pt": 0.010200275731565085,
+      "anchor_distance_opening_lengths": 5.291809864997691e-05,
+      "profile_iou": 0.0,
+      "status": "unresolved"
+    }
+  ],
+  "anchor_rule": "Exact printed mark within 0.75 reference long-side lengths of the opening center",
+  "footprint_rule": "Original visible frame xyxy. IoU >= 0.5; exact ID required for labelled match",
+  "human_reviewed": false,
+  "cost_eur": 0
+}

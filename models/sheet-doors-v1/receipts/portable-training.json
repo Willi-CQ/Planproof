@@ -1,0 +1,11 @@
+{
+  "weights": "96a60af10bcde11b02f8422b7b8ef4b6a6022524ef478c0dc5ee6f3b3600a4f8",
+  "command": "fit.py --training-manifest ... --start-weights ... --output ...",
+  "sources": {
+    "detector.py": "ff6acbaa53e7ba6993da77e853a89d084065eea25dd8d1f759061b8c1184b045",
+    "infer.py": "1944950c94a17d82d690aee517e770ffc908b2f66009406433d96b13b07d3c5a",
+    "fit.py": "323c11d1f5a8391245de16e61dce91456bcd1fc16e45605673c2329e574e7877",
+    "nativefit.py": "ccf0fc49335c4c1e6da1fad1a3f4e213d9cc1bb5c85f5714962a8553b52a1ab5",
+    "experiment.py": "39d5f0962962f7eb32a7b04281b8f02313cb24545a44e40b3b56ed0956b37038"
+  }
+}

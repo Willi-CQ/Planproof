@@ -1,0 +1,185 @@
+{
+  "automatic_repeats": {
+    "predictions": "4e82c8128144e4aff86be6e428992338a6c1906a18f89be53253326a20c67144",
+    "scores": {
+      "agreement": {
+        "arch01": {
+          "reference": 5,
+          "proposed": 1,
+          "tp": 1,
+          "fp": 0,
+          "fn": 4,
+          "exact_count": 0,
+          "grounded_exact": 0,
+          "queries": 1,
+          "pairs": [
+            [
+              0,
+              0,
+              0.5650791533192638
+            ]
+          ],
+          "outside": 0
+        },
+        "arch02": {
+          "reference": 6,
+          "proposed": 3,
+          "tp": 3,
+          "fp": 0,
+          "fn": 3,
+          "exact_count": 0,
+          "grounded_exact": 0,
+          "queries": 1,
+          "pairs": [
+            [
+              0,
+              5,
+              0.7180970619547138
+            ],
+            [
+              1,
+              2,
+              0.6602154882006565
+            ],
+            [
+              2,
+              1,
+              0.792307612074174
+            ]
+          ],
+          "outside": 0
+        },
+        "sheet01": {
+          "reference": 0,
+          "proposed": 0,
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "exact_count": 1,
+          "grounded_exact": 1,
+          "queries": 1,
+          "pairs": [],
+          "outside": 0
+        },
+        "sheet02": {
+          "reference": 2,
+          "proposed": 0,
+          "tp": 0,
+          "fp": 0,
+          "fn": 2,
+          "exact_count": 0,
+          "grounded_exact": 0,
+          "queries": 1,
+          "pairs": [],
+          "outside": 0
+        },
+        "sheet03": {
+          "reference": 2,
+          "proposed": 0,
+          "tp": 0,
+          "fp": 0,
+          "fn": 2,
+          "exact_count": 0,
+          "grounded_exact": 0,
+          "queries": 1,
+          "pairs": [],
+          "outside": 0
+        }
+      },
+      "automatic_repeat_search": {
+        "arch01": {
+          "reference": 5,
+          "proposed": 1,
+          "tp": 1,
+          "fp": 0,
+          "fn": 4,
+          "exact_count": 0,
+          "grounded_exact": 0,
+          "queries": 1,
+          "pairs": [
+            [
+              0,
+              0,
+              0.5650791533192638
+            ]
+          ],
+          "outside": 0
+        },
+        "arch02": {
+          "reference": 6,
+          "proposed": 5,
+          "tp": 5,
+          "fp": 0,
+          "fn": 1,
+          "exact_count": 0,
+          "grounded_exact": 0,
+          "queries": 1,
+          "pairs": [
+            [
+              0,
+              5,
+              0.7180970619547138
+            ],
+            [
+              1,
+              2,
+              0.6602154882006565
+            ],
+            [
+              2,
+              0,
+              0.6831107645383871
+            ],
+            [
+              3,
+              1,
+              0.8150655409043607
+            ],
+            [
+              4,
+              4,
+              0.816133327470927
+            ]
+          ],
+          "outside": 0
+        },
+        "sheet01": {
+          "reference": 0,
+          "proposed": 0,
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "exact_count": 1,
+          "grounded_exact": 1,
+          "queries": 1,
+          "pairs": [],
+          "outside": 0
+        },
+        "sheet02": {
+          "reference": 2,
+          "proposed": 0,
+          "tp": 0,
+          "fp": 0,
+          "fn": 2,
+          "exact_count": 0,
+          "grounded_exact": 0,
+          "queries": 1,
+          "pairs": [],
+          "outside": 0
+        },
+        "sheet03": {
+          "reference": 2,
+          "proposed": 0,
+          "tp": 0,
+          "fp": 0,
+          "fn": 2,
+          "exact_count": 0,
+          "grounded_exact": 0,
+          "queries": 1,
+          "pairs": [],
+          "outside": 0
+        }
+      }
+    }
+  }
+}
