@@ -1,4 +1,4 @@
-"""Independent vector/mark/coordinate controls. All detections execute on a Kaggle CPU."""
+"""Generate vector, mark and coordinate controls and check the PDF inspector's output."""
 import json
 import math
 from pathlib import Path
