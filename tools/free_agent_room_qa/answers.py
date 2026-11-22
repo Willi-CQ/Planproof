@@ -4,7 +4,10 @@ import re
 from shapely.geometry import Point,Polygon
 
 from .geometry import center
+from .openings import touches_scope
 from .reader import AREA,DOOR,ROOM_CODE,clean,evidence
+from .schedule import printed_property, CERTIFIED, MARK
+from .phrasing import alternative
 
 
 def compile_question(question):
@@ -13,12 +16,27 @@ def compile_question(question):
     if re.search(r'\s+(?:im erdgeschoss|on the ground floor)$',q,re.I):
         q=re.sub(r'\s+(?:im erdgeschoss|on the ground floor)$','',q,flags=re.I)
         floor='ground'
-    mark=re.search(r'\b(?:DOOR|DR|D)[-.]?\d+[A-Z]?\b',q,re.I)
+    door_ids = list(MARK.finditer(q))
+    mark = door_ids[0] if len(door_ids) == 1 else None
     def program(op,**args): return dict(op=op,args=args,**({'floor':floor} if floor else {}))
-    if mark and re.search(r'fire[- ]resistance|feuerwiderstand|brandwiderstand',q,re.I):
-        return program('fire_rating',mark=mark.group().upper())
-    if mark and re.search(r'as[- ]built|aufgemessen|tatsächlich gemessen',q,re.I) and re.search(r'width|breite',q,re.I):
-        return program('as_built_width',mark=mark.group().upper())
+    if len(door_ids) > 1 or re.search(r'\b(?:except|excluding|other than|außer|ausgenommen|greater than|at least|mindestens|'
+                                       r'less than|höchstens|should|must|muss|müssen|required|vorgeschrieben)\b',q,re.I):
+        return program('unsupported')
+    if mark and (re.search(r'\d', MARK.sub('',q)) or
+                 re.search(r'\b(?:first floor|upper floor|basement|obergeschoss|kellergeschoss|in inches|in feet)\b',q,re.I)):
+        return program('unsupported')
+    if mark and re.search(r'fire[- ]resistance|fire rating|feuerwiderstand|brandwiderstand',q,re.I):
+        p = program('fire_rating',mark=mark.group().upper())
+        if CERTIFIED.search(q):
+            p['certified_only'] = True
+        return p
+    if mark and re.search(r'as[- ]built|aufgemessen|aufmaß|field[- ]measured|tatsächlich gemessen',q,re.I) and re.search(r'width|breite',q,re.I):
+        p = program('as_built_width',mark=mark.group().upper())
+        if re.search(r'\b(?:cm|centimet(?:er|re)s?|zentimetern?)\b',q,re.I):
+            p['output_unit'] = 'cm'
+        elif re.search(r'\b(?:in m|in met(?:er|re)s?|in metern?)\b',q,re.I):
+            p['output_unit'] = 'm'
+        return p
     if mark and re.fullmatch(r'(?:where is|locate|find|wo (?:befindet sich|ist))\s+(?:(?:the|die)\s+)?(?:door|tür)\s+(?:marked |mit (?:der )?kennung )?'+re.escape(mark.group())+r'(?: on this sheet| auf diesem (?:plan|blatt))?',q,re.I):
         return program('locate_mark',mark=mark.group().upper())
     match=re.fullmatch(r'(?:which (?:door(?:s| identifiers)?) (?:directly )?connect(?:s)?|welche türen? verbinde[nt])\s+(?:room )?(.+?)\s+(?:and|und|mit)\s+(?:room )?(.+)',q,re.I)
@@ -33,7 +51,8 @@ def compile_question(question):
     room=ROOM_CODE.search(q)
     if room and re.fullmatch(r'(?:what floor area is printed for room|what is the printed (?:floor )?area of room|welche (?:grund)?fläche ist für raum)\s+'+re.escape(room.group())+r'(?:,? in m(?:²|2)| angegeben)?',q,re.I):
         return program('printed_area',room=room.group().upper())
-    return program('unsupported')
+    op, args = alternative(q)
+    return program(op, **args)
 
 
 def _title(scene):
@@ -79,7 +98,11 @@ def _mark_evidence(scene,mark):
     result=scene['marks'].get(mark,[])[:]
     frame=scene['frames'].get(mark)
     if frame:
-        result.append(evidence('door_frame',frame['bbox'],mark,'frame-'+mark))
+        item=evidence('door_frame',frame['bbox'],mark,'frame-'+mark)
+        for key in ('jamb_centers','wall_support_points','opening_profile','swing_evidence','status'):
+            if key in frame:
+                item[key]=frame[key]
+        result.append(item)
     return result
 
 
@@ -142,9 +165,20 @@ def answer_program(scene,program,arm='relations'):
     mark=args.get('mark','').upper()
     if mark and not DOOR.fullmatch(mark):return emit(reason='Invalid door identifier.')
     if op in ('fire_rating','as_built_width'):
+        value, anchors, state = printed_property(scene, op, mark, certified=program.get('certified_only') is True)
+        unit = program.get('output_unit', 'mm') if op == 'as_built_width' else 'min'
+        factors = {'min':1, 'mm':1, 'cm':10, 'm':1000}
+        if not isinstance(unit, str) or (op == 'as_built_width' and unit not in ('mm','cm','m')):
+            return emit(reason='Unsupported width unit.')
+        if state == 'documented':
+            amount = value / factors[unit]
+            return emit('answered', int(amount) if amount == int(amount) else float(amount), anchors,
+                        'Read the door-specific printed schedule entry and express it in '+unit+'.', unit=unit)
+        if state == 'ambiguous':
+            return emit(items=anchors, reason='The door-specific entries are ambiguous, qualified or in conflict.')
         reason=('The sheet supplies no verified door-specific certified fire-resistance rating in minutes.' if op=='fire_rating'
                 else 'No on-site as-built clear opening width is documented for this door. A drawn frame measures a different quantity.')
-        return emit(items=_mark_evidence(scene,mark),reason=reason)
+        return emit(items=_mark_evidence(scene,mark), reason=reason)
     if op=='locate_mark':
         items=_mark_evidence(scene,mark)
         if len(scene['marks'].get(mark,[]))==1:
@@ -175,13 +209,18 @@ def answer_program(scene,program,arm='relations'):
     target=set(names)
     matched=sorted(m for m,rel in scene['relations'].items() if target<=set(rel['rooms']))
     unresolved=[]
+    excluded={}
     polygons=[Polygon(scene['rooms'][n]['polygon']) for n in names if 'polygon' in scene['rooms'][n]]
-    for m,anchors in scene['marks'].items():
+    for m in scene['marks']:
         if m in scene['relations']:continue
-        for anchor in anchors:
-            b=anchor['bbox'];d=max(b[2]-b[0],b[3]-b[1])
-            if all(p.distance(Point(center(b)))<=4*d for p in polygons):
-                unresolved.append(m);break
+        frame=scene['frames'].get(m) or scene.get('located_profiles',{}).get(m)
+        if frame:
+            # A bounded physical opening outside a requested room excludes this mark.
+            # An unattached text label could be connected to its door by a long leader.
+            if not touches_scope(frame,polygons):
+                excluded[m]={'basis':frame['status'],'bbox':frame['bbox'],'jamb_centers':frame['jamb_centers']}
+                continue
+        unresolved.append(m)
     items=[item for n in names for item in _room_evidence(scene,n)]
     items+=[item for m in matched for item in _mark_evidence(scene,m)]
     exact=scene['native_text_complete'] and not unresolved and bool(scene['marks'])
@@ -189,6 +228,8 @@ def answer_program(scene,program,arm='relations'):
         return emit(items=items,reason='Door inventory or room-boundary contacts are incomplete in the requested scope.')
     value=matched if op=='adjacent_doors' else len(matched)
     result['relations']={m:scene['relations'][m] for m in matched}
+    if excluded:
+        result['outside_scope']=excluded
     for mark in matched:
         for name,(x,y) in result['relations'][mark].get('probes',{}).items():
             radius=max(.2,min(scene['width'],scene['height'])*.001)

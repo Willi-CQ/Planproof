@@ -9,7 +9,9 @@ python -m tools.free_agent_room_qa floorplan.pdf "Which door directly connects C
 python -m tools.free_agent_room_qa drawing.png "What floor area is printed for room R01, in m²?"
 ```
 
-The text grammar covers printed door identifiers, named-room adjacency and counts, a printed project title, and a printed room area in square metres. Certified fire ratings and as-built opening widths always produce a reasoned abstention. This version has no schedule or site-measurement reader. A German ground-floor qualifier requires the corresponding visible page title.
+The German and English question grammar covers printed door identifiers, named-room adjacency and counts, project titles, printed room areas, documented fire-resistance ratings and recorded as-built clear widths. A ground-floor qualifier requires the corresponding visible page title.
+
+For a door property, the reader looks for a labelled note naming one door or a table with an identifiable door column, property header and matching row. The answer cites the note or all three table cells. A request for a certified rating requires explicit certification wording. Widths require an as-built or field-measured clear-width field, and an explicit unit in the note, cell or column header. The result expresses widths in millimetres by default. English and German requests for centimetres or metres can select a different output unit. Conflicting rows, design-only dimensions and unsupported units return an unresolved result. This reads what the drawing records about a door.
 
 ## Read once and ask several questions
 
@@ -27,6 +29,8 @@ Both the scene and the program serialize as ordinary JSON. A supported typed pro
 
 ## Evidence and coverage
 
-Native PDF extraction checks glyph visibility and keeps the word locations. On raster inputs Tesseract supplies word boxes. Room polygons come from closed PDF paths or separated white components on the drawing. Opposite-side tests use door frames or paired polygon boundaries. For open rooms on native PDFs, the reader can trace unobstructed rays from both sides of a verified frame to named interiors. The answer records the marks, labels and available polygons or probe points. Raw CNN proposals stay in `scene["suggestions"]`.
+Native PDF extraction checks glyph visibility and keeps word locations. The vector reader looks for a physical opening supported by the wall on both sides, using a frame outline or compatible hinge, leaf and swing geometry. It binds a printed identifier only when it can distinguish the opening from competing candidates. Room polygons come from closed PDF paths or separated white components. For open rooms the reader can trace unobstructed rays from both sides of a verified frame to named interiors. The answer records the marks, geometry and available polygons or probe points.
+
+On raster inputs the reader augments whole-page Tesseract with enlarged, orientation-aware text crops. It preserves positions in original image coordinates and merges repeated sightings of the same tag. An identified tag can support a location or a lower-bound count. Room-to-door answers additionally require physical evidence on both sides of the opening. Raw CNN proposals stay in `scene["suggestions"]`.
 
 Use `status` when displaying or evaluating a result. `answered` is the reader's claim of a complete answer within the requested scope. `partial` carries positively observed items with a coverage reason. `unresolved` carries a missing-evidence or unsupported-question reason. The distinct mark count recognizes D, DR and DOOR conventions with numeric identifiers. An all-vector visible text layer is used as a coverage proxy. Unknown identifier conventions and outlined glyphs can defeat that proxy. OCR coverage and OCR spelling on scans can also fail, especially for small or rotated text. Physical room-contact inference remains sensitive to open boundaries and furniture strokes.
