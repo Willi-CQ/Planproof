@@ -117,10 +117,12 @@ def assign_rooms(labels,original,gray,scale_x,scale_y,structure=None):
     from shapely.strtree import STRtree
     centers={key:Point(center(value['bbox'])) for key,value in labels.items()}
     shapes=[]
+    explicit=[]
     for ring in original:
-        poly=Polygon(ring)
+        poly=Polygon(ring['points'] if isinstance(ring,dict) else ring)
         if poly.is_valid and poly.area>0:
             shapes.append(poly)
+            explicit.append(isinstance(ring,dict) and ring['explicit'])
     tree=STRtree(shapes)
     white=white_enclosures(gray,labels,scale_x,scale_y) if labels else {}
     physical=white_enclosures(structure,labels,scale_x,scale_y) if labels and structure is not None else {}
@@ -134,8 +136,10 @@ def assign_rooms(labels,original,gray,scale_x,scale_y,structure=None):
             if (p.area<5*text_area or not p.covers(rect(*anchor['bbox'])) or
                     any(p.covers(pt) for name,pt in centers.items() if name!=key)):
                 continue
-            choices.append(p)
-        shape=min(choices,key=lambda p:p.area) if choices else physical.get(key,white.get(key))
+            choices.append((not explicit[int(idx)],p.area,p))
+        # Overlaying a swing or a dimension may subdivide a room into smaller visible
+        # faces. Prefer its directly authored closed outline if it owns only this label.
+        shape=min(choices,key=lambda entry:entry[:2])[2] if choices else physical.get(key,white.get(key))
         if shape is not None:
             result[key]={'polygon':[list(x) for x in shape.exterior.coords],'bbox':list(shape.bounds),
                          'basis':'closed vector boundary' if choices else 'enclosed structural strokes' if key in physical else 'enclosed raster component'}

@@ -14,7 +14,8 @@ import unicodedata
 import numpy as np
 from PIL import Image
 
-from .geometry import assign_rooms, center, room_contacts, structural_mask, tagged_boundary_contact, visible_sides
+from .geometry import assign_rooms, center, structural_mask, visible_sides
+from .openings import marked_vector_profiles, polygon_sides
 
 ROOT=Path(__file__).resolve().parents[2]
 MODEL=ROOT/'models/sheet-doors-v1'
@@ -55,7 +56,8 @@ def native_reads(path,page_number):
             words=[dict(text=w['text'],bbox=to_page(w['bbox'])) for w in line['words']]
             lines.append(dict(text=line['text'],bbox=to_page(line['bbox']),words=words))
         try:
-            rings=[[list((x*width/1000,y*height/1000)) for x,y in v['polygon']] for v in boundary_regions(proxy)]
+            rings=[dict(points=[[x*width/1000,y*height/1000] for x,y in v['polygon']],
+                        explicit=v['boundary_basis']=='explicit closed PDF path') for v in boundary_regions(proxy)]
         except BoundaryBudgetExceeded:
             rings=[]
         has_large_bitmap=any(pymupdf.Rect(x['bbox']).get_area()>.03*width*height for x in page.get_image_info())
@@ -99,6 +101,8 @@ def label_reads(lines):
     marks=defaultdict(list)
     for index,line in enumerate(lines):
         text=clean(line['text'])
+        provenance=({k:line[k] for k in ('reader','rotation_degrees') if k in line}
+                    if line.get('reader')=='tesseract-word-crop' else {})
         code=ROOM_CODE.search(text)
         rooms=[(code.group().upper(),next((w['bbox'] for w in line['words'] if clean(w['text']).upper()==code.group().upper()),line['bbox']))] if code else []
         if not rooms and (ROOM_NAME.fullmatch(text) or
@@ -106,11 +110,11 @@ def label_reads(lines):
                            ROOM_NAME.fullmatch(text.split('_')[-1]))):
             rooms=[(text.upper(),line['bbox'])]
         for name,box in rooms:
-            labels[name].append(evidence('room_label',box,name,f'room-label-{index}'))
+            labels[name].append({**evidence('room_label',box,name,f'room-label-{index}'),**provenance})
         for j,word in enumerate(line['words']):
             mark=clean(word['text']).strip('.,;:()[]').upper()
             if DOOR.fullmatch(mark):
-                marks[mark].append(evidence('door_mark',word['bbox'],mark,f'door-{index}-{j}'))
+                marks[mark].append({**evidence('door_mark',word['bbox'],mark,f'door-{index}-{j}'),**provenance})
     resolved={}
     for name,anchors in labels.items():
         first=anchors[0];b=first['bbox']
@@ -140,34 +144,33 @@ def build_scene(path,page_number=1):
             image=paper.convert('RGB')
         width,height=image.size
         lines,rings,complete,structure=[],[],False,None
+    observed=inspect(path,page_number,None,MODEL/'eteks-door.npz',None)
     reader='visible PDF text'
     if not lines:
+        from .raster_tags import read_raster_tags
         lines,reader=ocr_read(image,width,height)
+        lines += read_raster_tags(image,observed.get('candidates',[]),width,height,lines)
     labels,marks=label_reads(lines)
     sx,sy=image.width/width,image.height/height
     shapes=assign_rooms(labels,rings,np.asarray(image.convert('L')),sx,sy,structure)
     rooms={k:{'label':v,**shapes.get(k,{})} for k,v in labels.items()}
-    observed=inspect(path,page_number,None,MODEL/'eteks-door.npz',None)
     native=observed.get('evidence',{})
     frames={r['mark'].upper():r for r in observed.get('component_frames',[]) if r['bbox']}
+    located_profiles={}
+    if pdf and native and any(m not in frames for m in marks):
+        import pymupdf
+        with pymupdf.open(path) as doc:
+            additional,located_profiles=marked_vector_profiles(doc[page_number-1],marks,native.get('swings',[]),frames)
+            frames.update(additional)
     relations={}
-    for mark,anchors in marks.items():
-        if len(anchors)!=1:
+    for mark,frame in frames.items():
+        if len(marks.get(mark,[]))!=1:
             continue
-        frame=frames.get(mark)
-        contacts=[];basis=None
-        if frame:
-            contacts=room_contacts(dict(bbox=frame['bbox'],length=frame['length_pt'],bearing_deg=frame['bearing_deg']),rooms)
-            if contacts:basis='opposite interior probes on supported jamb axis'
-        if not contacts:
-            contacts=tagged_boundary_contact(anchors[0],rooms)
-            if contacts:basis='door tag on opposing room boundaries'
-        if contacts:
-            relations[mark]={'rooms':contacts,'basis':basis}
-        elif frame:
-            sides=visible_sides(frame,rooms,structure,sx,sy)
-            if sides:relations[mark]=sides
+        sides=polygon_sides(frame,rooms) or visible_sides(frame,rooms,structure,sx,sy)
+        if sides:
+            relations[mark]=sides
     return dict(source_sha256=sha256(path.read_bytes()).hexdigest(),page=page_number,width=width,height=height,
                 coordinates='displayed_pdf_points' if pdf else 'image_pixels',reader=reader,
                 native_text_complete=complete,lines=lines,rooms=rooms,marks=marks,frames=frames,relations=relations,
+                located_profiles=located_profiles,
                 suggestions=observed.get('candidates',[]),swing_evidence=native.get('swings',[]))
