@@ -13,6 +13,8 @@ The German and English question grammar covers printed door identifiers, named-r
 
 For a door property, the reader looks for a labelled note naming one door or a table with an identifiable door column, property header and matching row. The answer cites the note or all three table cells. A request for a certified rating requires explicit certification wording. Widths require an as-built or field-measured clear-width field, and an explicit unit in the note, cell or column header. The result expresses widths in millimetres by default. English and German requests for centimetres or metres can select a different output unit. Conflicting rows, design-only dimensions and unsupported units return an unresolved result. This reads what the drawing records about a door.
 
+An optional [bilingual research classifier](../../models/room-intent-v1/README.md) provides standalone operation suggestions for natural questions. The drawing CLI keeps its explicit grammar for automatic answers.
+
 ## Read once and ask several questions
 
 ```python
