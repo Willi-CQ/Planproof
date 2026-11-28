@@ -8,12 +8,12 @@
       "base_model": "Qwen/Qwen3-1.7B",
       "base_revision": "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
       "asset": "planproof-owned-router-lora-20261118.zip",
-      "bytes": 12877874,
-      "sha256": "36000e04f4c4ff583cee452bccc3f0a6579fcf0530c6487b42f505e42a8cd914",
+      "bytes": 12877862,
+      "sha256": "f40c8a8ee70725cad7ff5d9b35f0b99a55f5a749591376004d37ef96493ccf4f",
       "files": {
         "adapter_model.safetensors": "3517ac893384bcfe4ae39ac8f14113fcaad8ef654ac5c06fecc7954cc2355b1f",
         "adapter_config.json": "552ed6a6a56fdb2bc3c2b3177aa3003f0bbae5281cd776a1fa43c0c1129ecbb3",
-        "README.md": "b17e4bfcbae059ea97e979b7d616a28ed229fb7472cda49ee46e3461526fd45e"
+        "README.md": "24b5ecb1744104bf9f1ed1a63565da8121e789d07b175709f7b0140354c3ed42"
       },
       "optimizer_steps": 95,
       "trained_at": "2026-11-18",
@@ -42,12 +42,12 @@
       "base_model": "Qwen/Qwen3-1.7B",
       "base_revision": "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
       "asset": "planproof-external-router-lora-20261118.zip",
-      "bytes": 12877894,
-      "sha256": "fbc934b8c21636bce7a0dcd9208512ea7919c4e89c14403397979f9a6165f287",
+      "bytes": 12877882,
+      "sha256": "f13e2cf1fc1440f2157e4cb19c79a5c700fa3c8f99dee0a7fc8a687c684f2997",
       "files": {
         "adapter_model.safetensors": "339f25e2827b8c6b08af56ec38b29a4a64df30ce7cea64304e3d258566135ac0",
         "adapter_config.json": "8b941c2c94cf83ef6590559f36fffb8cd1678b1f801f3b9c046b6ca07c816595",
-        "README.md": "bf08cd51fb84d99faddc39f305ff6d6f34252f2f87e816d7104e62502aed58b6"
+        "README.md": "b1efae97d1e648ca93a6a2195f926ad3a69b9ea92ab03140d7db8ddc562c26f2"
       },
       "optimizer_steps": 32,
       "trained_at": "2026-11-18",

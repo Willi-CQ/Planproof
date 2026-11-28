@@ -4,7 +4,7 @@ Experimental router component, trained 18 November 2026.
 
 - Base: `Qwen/Qwen3-1.7B` at `70d244cc86ccca08cf5af4e1e306ecf908b1ad5e`.
 - Training source commit: `380ca53eaab84474aa09340674af081702392367`.
-- Rank 8, alpha 16; frozen base weights. Vision encoder/projector remain frozen.
+- Rank 8, alpha 16; frozen NF4 double-quantized language-model base.
 - Completed optimizer steps: 32. This was a bounded pilot, not a convergence claim.
 - Data: 512 router / 256 vision examples balanced across FloorPlanCAD and rendered ResPlan sources; controlled English/German templates, source-group splits.
 - Original adapter SHA-256: `339f25e2827b8c6b08af56ec38b29a4a64df30ce7cea64304e3d258566135ac0`.
