@@ -34,7 +34,7 @@ test("source-bound calculation preview and explicit correction preserve automati
     expect(body.remove_ids).toEqual(["door1"]);
     return route.fulfill({ json: { revision: 2 } });
   });
-  await page.goto("/");
+  await page.goto("/?workspace=agent");
   await page.getByLabel("Upload drawing", { exact: true }).setInputFiles({ name: "fixture.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0s8AAAAASUVORK5CYII=", "base64") });
   await page.getByLabel("Question about this drawing").fill("How many doors?");
   await page.getByRole("button", { name: "Ask Planproof", exact: true }).click();

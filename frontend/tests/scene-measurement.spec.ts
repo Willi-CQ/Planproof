@@ -19,7 +19,7 @@ for (const matched of [true, false]) {
     await page.route("**/api/v1/documents/*/scene/verify", route => route.fulfill({ json: { matched, calculation: computation,
       objects: [{ id: "room", category: "room", label: "Synthetic room", number: "1.01", method: "geometry", canonical_bbox: [100, 100, 500, 400], polygon: [[100, 100], [500, 100], [500, 400], [100, 400], [100, 100]], page_index: 0 }],
       measurement_replays: [{ object_id: "room", value_m2: 37.3356, denominator: 100, polygon_area_px2: 120000, pdf_to_canonical_determinant: 4, metres_per_pdf_point: 100 * .0254 / 72, paper_format: "A3", independently_calibrated: false }] } }));
-    await page.goto("/");
+    await page.goto("/?workspace=agent");
     await page.getByLabel("Upload drawing", { exact: true }).setInputFiles({ name: "synthetic-scale.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0s8AAAAASUVORK5CYII=", "base64") });
     await page.getByLabel("Question about this drawing").fill("What is the area of room 1.01?");
     await page.getByRole("button", { name: "Ask Planproof", exact: true }).click();
