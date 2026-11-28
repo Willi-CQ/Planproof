@@ -1,9 +1,9 @@
 name: Question agent contracts
 on:
   push:
-    paths: ['backend/**', 'feedback/**', 'tools/*agent*.py', 'tools/*mvp*.py', 'tools/*case_review*', '.github/workflows/agent.yml']
+    paths: ['backend/**', 'feedback/**', 'tools/*agent*.py', 'tools/*mvp*.py', 'tools/*case_review*', 'tools/*scene*.py', 'tools/*peer*.py', 'tools/*qualification*.py', 'tools/qualification/**', 'data/qualification-spec.json', 'tools/scene_*.sh', '.github/workflows/agent.yml']
   pull_request:
-    paths: ['backend/**', 'feedback/**', 'tools/*agent*.py', 'tools/*mvp*.py', 'tools/*case_review*', '.github/workflows/agent.yml']
+    paths: ['backend/**', 'feedback/**', 'tools/*agent*.py', 'tools/*mvp*.py', 'tools/*case_review*', 'tools/*scene*.py', 'tools/*peer*.py', 'tools/*qualification*.py', 'tools/qualification/**', 'data/qualification-spec.json', 'tools/scene_*.sh', '.github/workflows/agent.yml']
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -14,11 +14,15 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r backend/requirements.txt -e 'feedback[test]'
       - run: mkdir -p .artifacts
-      - run: python -m pytest backend feedback/tests tools/test_agent_cohort.py tools/test_mvp.py tools/test_extend_case_review.py -q
+      - run: python -m pytest backend feedback/tests tools/test_agent_cohort.py tools/test_mvp.py tools/test_extend_case_review.py tools/test_scene_protocol.py tools/test_scene_training.py tools/test_run_scene_cohort.py -q
       - run: python -m pytest tools/test_production_cohort.py tools/test_production_audit_report.py tools/test_agent_lab.py tools/test_agent_lab_report.py tools/test_agent_policy_suite.py tools/test_compare_agent_trials.py tools/test_audit_agent_evidence.py -q
       - run: python -m ruff check backend/native_text.py backend/vector_regions.py backend/specialist_views.py backend/test_specialist_views.py backend/test_count_units.py tools/prepare_agent_lab.py tools/run_agent_lab.py tools/prepare_agent_policy_suite.py tools/score_agent_policy_suite.py tools/compare_agent_trials.py tools/build_agent_lab_report.py
       - run: python -m ruff check tools/audit_agent_evidence.py tools/test_audit_agent_evidence.py
       - run: python -m ruff check backend/agent_profile.py backend/test_agent_profile.py
+      - run: python -m ruff check backend/scene_*.py backend/test_scene*.py tools/*scene*.py
+      - run: python -m ruff check tools/peer_remote_*.py
+      - run: python -m pytest tools/test_qualification*.py -q
+      - run: python -m ruff check tools/qualification tools/*qualification*.py tools/prepare_scene_compiler.py
       - run: python -m ruff check backend/task_scope.py backend/test_task_scope.py backend/count_evidence.py backend/test_count_scope.py backend/test_count_handoff.py backend/test_specialist_authentication.py tools/audit_production_cohort.py tools/test_production_cohort.py
       - run: python -m ruff check backend/test_measurement_runs.py
       - run: python -m ruff check backend/task_report.py backend/test_task_report.py

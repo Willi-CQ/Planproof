@@ -1,0 +1,63 @@
+{
+  "precision_scope": "center of predicted box inside registered plan area, IoU >= .5",
+  "refs_sha256": "82390be45ffb1793d3f89cc3e607e03f96ebb73de649ca6c0c1cbe2f2d60051b",
+  "closed_sha256": "95a13500a733f29d1fe25ee94ffcff599458ebaadf0e17791092b82f3f450879",
+  "sheets": [
+    {
+      "id": "sheet01",
+      "gt": 0,
+      "pred": 2,
+      "matches": [],
+      "tp": 0,
+      "fp": 2,
+      "fn": 0,
+      "proposal_count_exact": false,
+      "grounded": false,
+      "no_supported_evidence": false
+    },
+    {
+      "id": "sheet02",
+      "gt": 2,
+      "pred": 2,
+      "matches": [
+        0.9999995505965951,
+        0.999999516832498
+      ],
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "proposal_count_exact": true,
+      "grounded": true,
+      "no_supported_evidence": false
+    },
+    {
+      "id": "sheet03",
+      "gt": 2,
+      "pred": 2,
+      "matches": [
+        0.9999995505965951,
+        0.999999516832498
+      ],
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "proposal_count_exact": true,
+      "grounded": true,
+      "no_supported_evidence": false
+    }
+  ],
+  "unkeyed": {
+    "sheet04": {
+      "swing_proposals": 0,
+      "paired_leaves": 0,
+      "text_marks": 0
+    },
+    "sheet05": {
+      "swing_proposals": 0,
+      "paired_leaves": 0,
+      "text_marks": 0
+    }
+  },
+  "cost_eur": 0,
+  "human_reviewed": false
+}

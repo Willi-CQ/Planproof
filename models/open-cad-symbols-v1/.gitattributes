@@ -1,0 +1,2 @@
+# Preserve the packaged bytes verified by SHA256SUMS, including text line endings.
+* -text

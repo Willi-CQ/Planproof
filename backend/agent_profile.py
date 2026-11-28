@@ -6,11 +6,13 @@ import os
 
 QUALIFIED = "qualified-v6"
 CANDIDATE = "scope-count-candidate"
+SCENE = "scene-v1"
+OPEN = "open-agent"
 
 
 def active_profile():
     profile = os.getenv("PLANPROOF_AGENT_PROFILE", QUALIFIED).strip()
-    if profile not in (QUALIFIED, CANDIDATE):
+    if profile not in (QUALIFIED, CANDIDATE, SCENE, OPEN):
         raise ValueError("Unknown PLANPROOF_AGENT_PROFILE")
     return profile
 

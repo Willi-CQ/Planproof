@@ -1,0 +1,228 @@
+{
+  "complete_drawings": {
+    "by_arm": {
+      "tiled": {
+        "by_presence": {
+          "absent": {
+            "exact_count": 2,
+            "fn": 0,
+            "fp": 0,
+            "grounded_exact": 2,
+            "outside_scope": 0,
+            "proposed": 0,
+            "queries": 2,
+            "reference": 0,
+            "tp": 0
+          },
+          "present": {
+            "exact_count": 2,
+            "fn": 10,
+            "fp": 10,
+            "grounded_exact": 0,
+            "outside_scope": 6,
+            "proposed": 10,
+            "queries": 5,
+            "reference": 10,
+            "tp": 0
+          }
+        },
+        "total": {
+          "exact_count": 4,
+          "fn": 10,
+          "fp": 10,
+          "grounded_exact": 2,
+          "outside_scope": 6,
+          "proposed": 10,
+          "queries": 7,
+          "reference": 10,
+          "tp": 0
+        }
+      },
+      "whole": {
+        "by_presence": {
+          "absent": {
+            "exact_count": 2,
+            "fn": 0,
+            "fp": 0,
+            "grounded_exact": 2,
+            "outside_scope": 0,
+            "proposed": 0,
+            "queries": 2,
+            "reference": 0,
+            "tp": 0
+          },
+          "present": {
+            "exact_count": 0,
+            "fn": 10,
+            "fp": 0,
+            "grounded_exact": 0,
+            "outside_scope": 0,
+            "proposed": 0,
+            "queries": 5,
+            "reference": 10,
+            "tp": 0
+          }
+        },
+        "total": {
+          "exact_count": 2,
+          "fn": 10,
+          "fp": 0,
+          "grounded_exact": 2,
+          "outside_scope": 0,
+          "proposed": 0,
+          "queries": 7,
+          "reference": 10,
+          "tp": 0
+        }
+      }
+    },
+    "closed_predictions_sha256": "03a78794eb138fbe7021a7ece9948844ebe87ff9a22cadeb54cd0f36b4a95147",
+    "reviewer_judgments": 0,
+    "scoring_receipt_sha256": "acd0fa275974a5f2d9fca622cc01d54e5df159b8bd77b68bbf2a573978cf724c",
+    "sheets_predicted": 5,
+    "sheets_with_geometry_reference": 3,
+    "source": "Innerscene geometry-derived references; Jay Osborne Farmhouse sheets predicted only",
+    "source_families_scored": 1
+  },
+  "model_sha256": "2e8bffcc8f5bc41865f03d3b2007952e3fc00834cc552aaf54db49addae27a37",
+  "native_cad_tiles": {
+    "by_arm_and_class": {
+      "tiled": {
+        "TV_cabinet": {
+          "exact_counts": 4,
+          "f1": 0.0,
+          "fn": 49,
+          "fp": 1483,
+          "fp_per_tile": 18.5375,
+          "negative_false_alarms": 55,
+          "pages": 80,
+          "pages_with_matches": 0,
+          "positive_exact_counts": 0,
+          "positive_pages": 21,
+          "precision": 0.0,
+          "recall": 0.0,
+          "supported": true,
+          "tp": 0
+        },
+        "airconditioner": {
+          "exact_counts": 11,
+          "f1": 0.0028129395218002813,
+          "fn": 31,
+          "fp": 678,
+          "fp_per_tile": 8.475,
+          "negative_false_alarms": 47,
+          "pages": 80,
+          "pages_with_matches": 1,
+          "positive_exact_counts": 0,
+          "positive_pages": 22,
+          "precision": 0.0014727540500736377,
+          "recall": 0.03125,
+          "supported": true,
+          "tp": 1
+        },
+        "single_door": {
+          "exact_counts": 8,
+          "f1": 0.03736479842674533,
+          "fn": 256,
+          "fp": 723,
+          "fp_per_tile": 9.0375,
+          "negative_false_alarms": 21,
+          "pages": 80,
+          "pages_with_matches": 15,
+          "positive_exact_counts": 5,
+          "positive_pages": 56,
+          "precision": 0.025606469002695417,
+          "recall": 0.06909090909090909,
+          "supported": true,
+          "tp": 19
+        },
+        "table": {
+          "exact_counts": 13,
+          "f1": 0.019543973941368076,
+          "fn": 74,
+          "fp": 528,
+          "fp_per_tile": 6.6,
+          "negative_false_alarms": 38,
+          "pages": 80,
+          "pages_with_matches": 3,
+          "positive_exact_counts": 0,
+          "positive_pages": 29,
+          "precision": 0.011235955056179775,
+          "recall": 0.075,
+          "supported": true,
+          "tp": 6
+        }
+      },
+      "whole": {
+        "TV_cabinet": {
+          "exact_counts": 6,
+          "f1": 0.0,
+          "fn": 49,
+          "fp": 732,
+          "fp_per_tile": 9.15,
+          "negative_false_alarms": 53,
+          "pages": 80,
+          "pages_with_matches": 0,
+          "positive_exact_counts": 0,
+          "positive_pages": 21,
+          "precision": 0.0,
+          "recall": 0.0,
+          "supported": true,
+          "tp": 0
+        },
+        "airconditioner": {
+          "exact_counts": 24,
+          "f1": 0.007434944237918215,
+          "fn": 31,
+          "fp": 236,
+          "fp_per_tile": 2.95,
+          "negative_false_alarms": 39,
+          "pages": 80,
+          "pages_with_matches": 1,
+          "positive_exact_counts": 5,
+          "positive_pages": 22,
+          "precision": 0.004219409282700422,
+          "recall": 0.03125,
+          "supported": true,
+          "tp": 1
+        },
+        "single_door": {
+          "exact_counts": 22,
+          "f1": 0.08086253369272237,
+          "fn": 260,
+          "fp": 81,
+          "fp_per_tile": 1.0125,
+          "negative_false_alarms": 7,
+          "pages": 80,
+          "pages_with_matches": 11,
+          "positive_exact_counts": 5,
+          "positive_pages": 56,
+          "precision": 0.15625,
+          "recall": 0.05454545454545454,
+          "supported": true,
+          "tp": 15
+        },
+        "table": {
+          "exact_counts": 19,
+          "f1": 0.029055690072639227,
+          "fn": 74,
+          "fp": 327,
+          "fp_per_tile": 4.0875,
+          "negative_false_alarms": 34,
+          "pages": 80,
+          "pages_with_matches": 3,
+          "positive_exact_counts": 2,
+          "positive_pages": 29,
+          "precision": 0.018018018018018018,
+          "recall": 0.075,
+          "supported": true,
+          "tp": 6
+        }
+      }
+    },
+    "closed_predictions_sha256": "12c8881df67c156db45e868af133750ab71b2685a0555ec80b027108b65a8879",
+    "scoring_receipt_sha256": "edfb86950ade5f019c3307281449ebc4e1fe7578d1efdd9cca78683ed6bae8c2",
+    "source": "FloorPlanCAD publisher train subset, selected 80 source groups",
+    "tiles": 80
+  }
+}

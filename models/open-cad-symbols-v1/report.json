@@ -1,0 +1,187 @@
+{
+  "training_sheets": 1152,
+  "training_instances": {
+    "single_door": 993,
+    "tv_cabinet": 1007,
+    "airconditioner": 1039,
+    "table": 1014
+  },
+  "calibration_sheets": 80,
+  "steps": 560,
+  "batch_size": 8,
+  "seed": 36112026,
+  "calibration_macro_f1_by_threshold": {
+    "0.12": 0.6400522301705946,
+    "0.18": 0.763024690205147,
+    "0.25": 0.8357802924034987,
+    "0.32": 0.8762906126972814,
+    "0.4": 0.9099463718533253,
+    "0.5": 0.9037037037037037,
+    "0.6": 0.8419162025465924,
+    "0.7": 0.7046131980082798,
+    "0.8": 0.41509169744112073
+  },
+  "threshold": 0.4000000059604645,
+  "weights_sha256": "2e8bffcc8f5bc41865f03d3b2007952e3fc00834cc552aaf54db49addae27a37",
+  "example_sha256": "db0397dfd12f75ac51dc1610a551a50832e195265a609b1e40caf9144720a8c0",
+  "case_report_sha256": "86f668b6cc56039c61e9dbfc06a212fb304215f5a847b20e467e857597b51fb2",
+  "parameters": 106908,
+  "network": {
+    "pages": 96,
+    "all_four_counts_exact": 61,
+    "by_class": {
+      "airconditioner": {
+        "targets": 134,
+        "tp": 118,
+        "fp": 18,
+        "fn": 16,
+        "exact_count": 72,
+        "positive_pages": 64,
+        "positive_exact_count": 45,
+        "true_null_pages": 32,
+        "false_positives_on_null_pages": 5,
+        "precision": 0.8676470588235294,
+        "recall": 0.8805970149253731,
+        "f1": 0.8740740740740741
+      },
+      "table": {
+        "targets": 139,
+        "tp": 136,
+        "fp": 1,
+        "fn": 3,
+        "exact_count": 92,
+        "positive_pages": 68,
+        "positive_exact_count": 64,
+        "true_null_pages": 28,
+        "false_positives_on_null_pages": 0,
+        "precision": 0.9927007299270073,
+        "recall": 0.9784172661870504,
+        "f1": 0.9855072463768116
+      },
+      "tv_cabinet": {
+        "targets": 156,
+        "tp": 153,
+        "fp": 15,
+        "fn": 3,
+        "exact_count": 83,
+        "positive_pages": 73,
+        "positive_exact_count": 62,
+        "true_null_pages": 23,
+        "false_positives_on_null_pages": 2,
+        "precision": 0.9107142857142857,
+        "recall": 0.9807692307692307,
+        "f1": 0.9444444444444444
+      },
+      "single_door": {
+        "targets": 123,
+        "tp": 119,
+        "fp": 2,
+        "fn": 4,
+        "exact_count": 90,
+        "positive_pages": 65,
+        "positive_exact_count": 60,
+        "true_null_pages": 31,
+        "false_positives_on_null_pages": 1,
+        "precision": 0.9834710743801653,
+        "recall": 0.967479674796748,
+        "f1": 0.9754098360655737
+      }
+    },
+    "macro_f1": 0.944858900240226,
+    "sums": {
+      "tp": 526,
+      "fp": 36,
+      "fn": 26,
+      "targets": 552
+    }
+  },
+  "component_baseline": {
+    "pages": 96,
+    "all_four_counts_exact": 0,
+    "by_class": {
+      "airconditioner": {
+        "targets": 134,
+        "tp": 78,
+        "fp": 231,
+        "fn": 56,
+        "exact_count": 19,
+        "positive_pages": 64,
+        "positive_exact_count": 15,
+        "true_null_pages": 32,
+        "false_positives_on_null_pages": 28,
+        "precision": 0.2524271844660194,
+        "recall": 0.582089552238806,
+        "f1": 0.35214446952595935
+      },
+      "table": {
+        "targets": 139,
+        "tp": 70,
+        "fp": 33,
+        "fn": 69,
+        "exact_count": 41,
+        "positive_pages": 68,
+        "positive_exact_count": 26,
+        "true_null_pages": 28,
+        "false_positives_on_null_pages": 13,
+        "precision": 0.6796116504854369,
+        "recall": 0.5035971223021583,
+        "f1": 0.5785123966942148
+      },
+      "tv_cabinet": {
+        "targets": 156,
+        "tp": 92,
+        "fp": 13,
+        "fn": 64,
+        "exact_count": 44,
+        "positive_pages": 73,
+        "positive_exact_count": 26,
+        "true_null_pages": 23,
+        "false_positives_on_null_pages": 5,
+        "precision": 0.8761904761904762,
+        "recall": 0.5897435897435898,
+        "f1": 0.7049808429118773
+      },
+      "single_door": {
+        "targets": 123,
+        "tp": 63,
+        "fp": 5,
+        "fn": 60,
+        "exact_count": 52,
+        "positive_pages": 65,
+        "positive_exact_count": 22,
+        "true_null_pages": 31,
+        "false_positives_on_null_pages": 1,
+        "precision": 0.9264705882352942,
+        "recall": 0.5121951219512195,
+        "f1": 0.6596858638743456
+      }
+    },
+    "macro_f1": 0.5738308932515993,
+    "sums": {
+      "tp": 303,
+      "fp": 282,
+      "fn": 249,
+      "targets": 552
+    }
+  },
+  "runtime_seconds": 113.1,
+  "torch": "2.11.0+cpu",
+  "python": "3.13.18",
+  "numpy": "2.1.3",
+  "generator": "original procedural synthetic layout and glyph families",
+  "test_glyph_variants": [
+    4,
+    5
+  ],
+  "train_glyph_variants": [
+    0,
+    1,
+    2
+  ],
+  "calibration_glyph_variants": [
+    3
+  ],
+  "qualified": false,
+  "cost_eur": 0,
+  "accelerator": "CPU"
+}

@@ -1,0 +1,142 @@
+{
+  "predictions_sha256": "70ade5bba8a0d9e29ca3a9207c0a6e606a44ffd0cdd52c3c5ae1182c5f4fc55a",
+  "scores": {
+    "arch01": {
+      "additional": {
+        "exact_count": 0,
+        "fn": 1,
+        "fp": 0,
+        "grounded_exact": 0,
+        "pairs": [
+          [
+            0,
+            1,
+            0.8078962447163036
+          ],
+          [
+            1,
+            0,
+            0.9129426538365193
+          ],
+          [
+            2,
+            2,
+            0.9129426538365207
+          ]
+        ],
+        "proposed": 3,
+        "queries": 1,
+        "reference": 4,
+        "tp": 3
+      },
+      "outside_scope": 0,
+      "seed_only": {
+        "exact_count": 0,
+        "fn": 4,
+        "fp": 0,
+        "grounded_exact": 0,
+        "pairs": [],
+        "proposed": 0,
+        "queries": 1,
+        "reference": 4,
+        "tp": 0
+      }
+    },
+    "arch02": {
+      "additional": {
+        "exact_count": 0,
+        "fn": 1,
+        "fp": 0,
+        "grounded_exact": 0,
+        "pairs": [
+          [
+            0,
+            4,
+            0.5992467478776388
+          ],
+          [
+            1,
+            0,
+            0.6663354479529519
+          ],
+          [
+            2,
+            3,
+            0.6779332826012355
+          ],
+          [
+            3,
+            1,
+            0.552850957399351
+          ]
+        ],
+        "proposed": 4,
+        "queries": 1,
+        "reference": 5,
+        "tp": 4
+      },
+      "outside_scope": 0,
+      "seed_only": {
+        "exact_count": 0,
+        "fn": 5,
+        "fp": 0,
+        "grounded_exact": 0,
+        "pairs": [],
+        "proposed": 0,
+        "queries": 1,
+        "reference": 5,
+        "tp": 0
+      }
+    },
+    "sheet02": {
+      "additional": {
+        "exact_count": 0,
+        "fn": 1,
+        "fp": 0,
+        "grounded_exact": 0,
+        "pairs": [],
+        "proposed": 0,
+        "queries": 1,
+        "reference": 1,
+        "tp": 0
+      },
+      "outside_scope": 0,
+      "seed_only": {
+        "exact_count": 0,
+        "fn": 1,
+        "fp": 0,
+        "grounded_exact": 0,
+        "pairs": [],
+        "proposed": 0,
+        "queries": 1,
+        "reference": 1,
+        "tp": 0
+      }
+    },
+    "sheet03": {
+      "additional": {
+        "exact_count": 0,
+        "fn": 1,
+        "fp": 0,
+        "grounded_exact": 0,
+        "pairs": [],
+        "proposed": 0,
+        "queries": 1,
+        "reference": 1,
+        "tp": 0
+      },
+      "outside_scope": 0,
+      "seed_only": {
+        "exact_count": 0,
+        "fn": 1,
+        "fp": 0,
+        "grounded_exact": 0,
+        "pairs": [],
+        "proposed": 0,
+        "queries": 1,
+        "reference": 1,
+        "tp": 0
+      }
+    }
+  }
+}

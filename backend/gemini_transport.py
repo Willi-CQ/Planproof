@@ -254,9 +254,15 @@ class ResilientGeminiTransport:
     def _generate(self, history, tools, seconds):
         return asyncio.run(self._generate_async(history, tools, seconds))
 
+    def _check_execution(self):
+        from planproof_feedback.offline import offline_enabled
+        if offline_enabled():
+            raise ProviderFailure({'error_code':'OfflineMode','category':'configuration','retryable':False})
+
     def generate(
         self, history, tools, *, deadline=None, phase="normal", max_attempts=None
     ):
+        self._check_execution()
         started = time.monotonic()
         self.phase = phase
         deadline = min(

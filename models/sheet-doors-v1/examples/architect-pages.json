@@ -1,0 +1,16 @@
+[
+  {
+    "file": "arch01.jpg",
+    "height": 910,
+    "id": "arch01",
+    "sha256": "86ac3ab53c3be026b8f4868bbe87f4e95b117fa83736fbfc9bf487b008f2ec66",
+    "width": 1292
+  },
+  {
+    "file": "arch02.jpg",
+    "height": 910,
+    "id": "arch02",
+    "sha256": "c8b3c3ff54de85e8b1558b561d50308b0222d0d68a11f8f20f5c564d337786ad",
+    "width": 1292
+  }
+]

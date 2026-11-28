@@ -1,0 +1,189 @@
+{
+  "sheets": [
+    {
+      "id": "home01",
+      "opening_reference": 6,
+      "reference_singles": 2,
+      "swing_proposed": 0,
+      "swing_tp": 0,
+      "swing_fp": 0,
+      "marked_proposed": 6,
+      "correct_ids": 6,
+      "extra_or_duplicate_ids": 0,
+      "correct_id_near": 6,
+      "correct_id_and_footprint": 2,
+      "profiles_proposed": 4,
+      "unlabelled_profile_matches": 2,
+      "ambiguous": 1,
+      "unresolved": 1,
+      "evidence_backed_leaf_classifications": 0
+    },
+    {
+      "id": "home02",
+      "opening_reference": 5,
+      "reference_singles": 5,
+      "swing_proposed": 0,
+      "swing_tp": 0,
+      "swing_fp": 0,
+      "marked_proposed": 5,
+      "correct_ids": 5,
+      "extra_or_duplicate_ids": 0,
+      "correct_id_near": 5,
+      "correct_id_and_footprint": 5,
+      "profiles_proposed": 5,
+      "unlabelled_profile_matches": 5,
+      "ambiguous": 0,
+      "unresolved": 0,
+      "evidence_backed_leaf_classifications": 0
+    },
+    {
+      "id": "home03",
+      "opening_reference": 0,
+      "reference_singles": 0,
+      "swing_proposed": 0,
+      "swing_tp": 0,
+      "swing_fp": 0,
+      "marked_proposed": 0,
+      "correct_ids": 0,
+      "extra_or_duplicate_ids": 0,
+      "correct_id_near": 0,
+      "correct_id_and_footprint": 0,
+      "profiles_proposed": 0,
+      "unlabelled_profile_matches": 0,
+      "ambiguous": 0,
+      "unresolved": 0,
+      "evidence_backed_leaf_classifications": 0
+    },
+    {
+      "id": "home04",
+      "opening_reference": 0,
+      "reference_singles": 0,
+      "swing_proposed": 0,
+      "swing_tp": 0,
+      "swing_fp": 0,
+      "marked_proposed": 0,
+      "correct_ids": 0,
+      "extra_or_duplicate_ids": 0,
+      "correct_id_near": 0,
+      "correct_id_and_footprint": 0,
+      "profiles_proposed": 0,
+      "unlabelled_profile_matches": 0,
+      "ambiguous": 0,
+      "unresolved": 0,
+      "evidence_backed_leaf_classifications": 0
+    }
+  ],
+  "totals": {
+    "opening_reference": 11,
+    "reference_singles": 7,
+    "swing_proposed": 0,
+    "swing_tp": 0,
+    "swing_fp": 0,
+    "marked_proposed": 11,
+    "correct_ids": 11,
+    "extra_or_duplicate_ids": 0,
+    "correct_id_near": 11,
+    "correct_id_and_footprint": 7,
+    "profiles_proposed": 9,
+    "unlabelled_profile_matches": 7,
+    "ambiguous": 1,
+    "unresolved": 1,
+    "evidence_backed_leaf_classifications": 0
+  },
+  "closed_sha256": "971110fd8f279679ae80528a987d519d082c544420a48ebc94ace11cb903a447",
+  "keys_sha256": "f3c70d971bcebcc5449a955ace165ad019368b7d77865ac03fff7db4ebe67247",
+  "matched_ids": [
+    {
+      "page": "home01",
+      "mark": "D1",
+      "anchor_distance_pt": 1.4356272205033052,
+      "anchor_distance_opening_lengths": 0.033319536805560525,
+      "profile_iou": 0.0,
+      "status": "ambiguous"
+    },
+    {
+      "page": "home01",
+      "mark": "D2",
+      "anchor_distance_pt": 1.43562600652992,
+      "anchor_distance_opening_lengths": 0.021102371791448367,
+      "profile_iou": 0.0,
+      "status": "unresolved"
+    },
+    {
+      "page": "home01",
+      "mark": "D0",
+      "anchor_distance_pt": 1.4362772636663519,
+      "anchor_distance_opening_lengths": 0.05277986166946016,
+      "profile_iou": 0.6019344215326514,
+      "status": "profile"
+    },
+    {
+      "page": "home01",
+      "mark": "D3",
+      "anchor_distance_pt": 1.4369751052558468,
+      "anchor_distance_opening_lengths": 0.034252185915024644,
+      "profile_iou": 0.0,
+      "status": "profile"
+    },
+    {
+      "page": "home01",
+      "mark": "D4",
+      "anchor_distance_pt": 1.436975208989373,
+      "anchor_distance_opening_lengths": 0.03425222920998914,
+      "profile_iou": 0.0,
+      "status": "profile"
+    },
+    {
+      "page": "home01",
+      "mark": "D5",
+      "anchor_distance_pt": 1.4384250784277874,
+      "anchor_distance_opening_lengths": 0.06343059328124499,
+      "profile_iou": 0.5858703255772922,
+      "status": "profile"
+    },
+    {
+      "page": "home02",
+      "mark": "D6",
+      "anchor_distance_pt": 1.4364000008702231,
+      "anchor_distance_opening_lengths": 0.06667502197296718,
+      "profile_iou": 0.5842763607767945,
+      "status": "profile"
+    },
+    {
+      "page": "home02",
+      "mark": "D7",
+      "anchor_distance_pt": 1.4364024444771657,
+      "anchor_distance_opening_lengths": 0.06667513540066576,
+      "profile_iou": 0.584276360776793,
+      "status": "profile"
+    },
+    {
+      "page": "home02",
+      "mark": "D8",
+      "anchor_distance_pt": 1.4364003309053424,
+      "anchor_distance_opening_lengths": 0.06667488254637001,
+      "profile_iou": 0.5843991864513068,
+      "status": "profile"
+    },
+    {
+      "page": "home02",
+      "mark": "D9",
+      "anchor_distance_pt": 1.4381751149460218,
+      "anchor_distance_opening_lengths": 0.07927433213146591,
+      "profile_iou": 0.566035008513416,
+      "status": "profile"
+    },
+    {
+      "page": "home02",
+      "mark": "D10",
+      "anchor_distance_pt": 1.4381750054322329,
+      "anchor_distance_opening_lengths": 0.07927432609490445,
+      "profile_iou": 0.5660350085134752,
+      "status": "profile"
+    }
+  ],
+  "anchor_rule": "Exact printed mark within 0.75 reference long-side lengths of the opening center",
+  "footprint_rule": "Original visible frame xyxy. IoU >= 0.5; exact ID required for labelled match",
+  "human_reviewed": false,
+  "cost_eur": 0
+}

@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "status": "candidate_top_level_pins_not_resolved_or_tested",
+  "implementation": "pure Hugging Face Transformers + PEFT + TRL; Unsloth not installed in this environment",
+  "target": {"os": "Linux x86_64", "python": "3.11", "gpu": "NVIDIA T4 SM75", "compute": "float16"},
+  "pytorch_channel": "https://download.pytorch.org/whl/cu126",
+  "packages": {
+    "torch": "2.8.0",
+    "torchvision": "0.23.0",
+    "transformers": "5.18.0",
+    "trl": "1.15.0",
+    "peft": "0.21.3",
+    "accelerate": "1.16.0",
+    "bitsandbytes": "0.50.2",
+    "datasets": "4.8.0",
+    "safetensors": "0.8.0",
+    "huggingface-hub": "1.31.0"
+  },
+  "metadata_evidence": [
+    "https://pytorch.org/get-started/previous-versions/",
+    "https://pypi.org/pypi/transformers/5.18.0/json",
+    "https://pypi.org/pypi/huggingface-hub/1.31.0/json",
+    "https://pypi.org/pypi/trl/1.15.0/json",
+    "https://pypi.org/pypi/peft/0.21.3/json",
+    "https://pypi.org/pypi/accelerate/1.16.0/json",
+    "https://pypi.org/pypi/bitsandbytes/0.50.2/json",
+    "https://pypi.org/pypi/datasets/4.8.0/json"
+  ],
+  "vision_mask": {
+    "implementation": "TRL built-in VLM collator with assistant_only_loss and Qwen3.5 training template",
+    "source_evidence": "https://github.com/huggingface/trl/blob/v1.15.0/trl/trainer/sft_trainer.py",
+    "template_evidence": "https://github.com/huggingface/trl/tree/v1.15.0/trl/chat_templates",
+    "settings": {"assistant_only_loss": true, "completion_only_loss": false, "max_length": null},
+    "required_remote_assertions": ["native template is the expected revision", "training-template substitution succeeds", "nonempty assistant target mask", "prompt/image/padding loss masked", "no truncated image token span", "total processed tokens within contract", "thinking-mode and tool serialization match target format"]
+  },
+  "not_a_lockfile": "Remote CPU worker must resolve and hash transitive wheels against the actual driver before any GPU use. Save the full lock, origin URLs, pip check and imports receipt.",
+  "separate_inference_environment": "Pinned llama.cpp GGUF runtime in runtime-pins.json; do not mix server and training dependencies.",
+  "optional_unsloth": "Not canonical. Its2026.11.5 ceiling conflicts with Transformers5.18. Any later Unsloth experiment needs its own separately resolved environment and masking implementation, within existing configuration/run caps."
+}
