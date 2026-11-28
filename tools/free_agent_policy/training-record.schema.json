@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PlanProof supervised tool planning record",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "group_id", "scene_family", "split", "language", "provenance", "question", "source_facts", "available_tools", "target", "label_status"],
+  "properties": {
+    "id": {"type": "string", "minLength": 1},
+    "group_id": {"type": "string", "minLength": 1},
+    "scene_family": {"type": "string", "minLength": 1},
+    "split": {"enum": ["train", "training_source_validation", "training_source_test"]},
+    "language": {"enum": ["en", "de", "fi", "fr"]},
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["origin", "license", "source_sha256", "label_method", "not_stoa"],
+      "properties": {
+        "origin": {"type": "string"},
+        "license": {"type": "string"},
+        "source_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "label_method": {"enum": ["executable_synthetic_gold", "independently_reviewed_gold", "model_draft"]},
+        "not_stoa": {"const": true}
+      }
+    },
+    "question": {"type": "string", "minLength": 1},
+    "source_facts": {"type": "object"},
+    "available_tools": {"type": "array", "minItems": 1, "items": {"type": "string"}, "uniqueItems": true},
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation", "scope", "exclusions", "quantity_basis", "steps", "escalation", "abstain_reason"],
+      "properties": {
+        "operation": {"enum": ["count", "measure_length", "measure_area", "read_text", "locate", "compare", "inspect", "abstain"]},
+        "scope": {"type": "object"},
+        "exclusions": {"type": "array", "items": {"type": "object"}},
+        "quantity_basis": {"type": ["string", "null"]},
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["tool", "arguments"],
+            "properties": {"tool": {"type": "string"}, "arguments": {"type": "object"}}
+          }
+        },
+        "escalation": {"enum": ["none", "full_agent", "vision", "human"]},
+        "abstain_reason": {"type": ["string", "null"]}
+      }
+    },
+    "label_status": {"enum": ["executable_gold", "reviewed_gold", "draft_not_trainable"]}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"provenance": {"properties": {"label_method": {"const": "model_draft"}}}}},
+      "then": {"properties": {"label_status": {"const": "draft_not_trainable"}}}
+    }
+  ],
+  "$comment": "Admission additionally validates licenses, group-disjoint splits, exclusions, available-tool membership and exact tool argument schemas. JSON Schema alone does not prove semantic gold labels. Model drafts must be rejected by the trainer."
+}

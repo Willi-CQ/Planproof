@@ -1,6 +1,7 @@
 import { ApiError, type AgentResult } from "./api";
 
 export interface SourceFrame {
+  source_sha256?: string;
   raster_sha256: string;
   page_index: number;
   width: number;

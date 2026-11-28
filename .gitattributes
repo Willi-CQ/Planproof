@@ -1,3 +1,8 @@
 models/baselines/v1/** -text
 models/baselines/v1/**/*.pt filter=lfs diff=lfs merge=lfs -text
 models/baselines/v1/**/*.onnx filter=lfs diff=lfs merge=lfs -text
+tools/scene_*.sh text eol=lf
+tools/free_agent_assets/render-font/** -text
+tools/research/** text eol=lf
+models/lora-v1/** text eol=lf
+tools/download_lora_adapters.py text eol=lf

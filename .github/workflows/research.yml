@@ -1,0 +1,29 @@
+name: Post-Junction research checks
+on:
+  push:
+    paths: ['tools/research/**', 'tools/*free_agent*', 'tools/tests/test_free_agent*', 'tools/download_lora_adapters.py', 'tools/tests/test_download_lora_adapters.py', 'models/lora-v1/**', '.github/workflows/research.yml']
+  pull_request:
+    paths: ['tools/research/**', 'tools/*free_agent*', 'tools/tests/test_free_agent*', 'tools/download_lora_adapters.py', 'tools/tests/test_download_lora_adapters.py', 'models/lora-v1/**', '.github/workflows/research.yml']
+permissions:
+  contents: read
+jobs:
+  research-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install CPU contract environment
+        run: python -m pip install -r backend/requirements.txt -e 'feedback[test]' numpy==1.26.4 scipy==1.14.1 opencv-python-headless==4.10.0.84 svgelements==1.9.6
+      - name: Check training, admission and data contracts without models
+        run: python -m pytest tools/test_free_agent_environment.py tools/test_free_agent_admit_remote.py tools/test_free_agent_train.py tools/tests/test_free_agent*.py tools/tests/test_download_lora_adapters.py -q
+      - name: Check original-pixel geometry and evidence contracts
+        run: python -m unittest discover -s tools/research/direct -p '*_checks.py' -v
+      - name: Parse all research sources
+        run: python -m compileall -q tools/research tools/download_lora_adapters.py

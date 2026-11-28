@@ -28,6 +28,8 @@ from question_agent import AgentRequest, settings as question_agent_settings
 from native_text import extract_lines
 from vector_regions import extract_regions
 from planproof_feedback.images import MAX_SOURCE_PIXELS
+from scene_edits import SceneEdit
+from scene_verification import VerifyCalculation, CompareCalculations
 
 
 app = FastAPI(title="PlanProof MVP")
@@ -68,6 +70,8 @@ class Page:
     raster_sha256: str
     text_lines: tuple = ()
     vector_regions: tuple = ()
+    pdf_bytes: bytes = b""
+    page_index: int = 0
 
 
 class AnalyzeRequest(BaseModel):
@@ -135,7 +139,7 @@ def register_page(pdf_bytes: bytes, page_number: int) -> DocumentPage:
             rendered = Page(
                 image.tobytes("png"), labels, image.width, image.height,
                 sha256(pdf_bytes).hexdigest(), sha256(image.samples).hexdigest(),
-                text_lines, vector_regions,
+                text_lines, vector_regions, pdf_bytes, page_number - 1,
             )
     except (RuntimeError, ValueError, ZeroDivisionError) as exc:
         raise HTTPException(422, "The selected PDF page could not be read.") from exc
@@ -197,6 +201,9 @@ def get_page(document_id: str) -> tuple[int, Page]:
 
 
 def read_with_gemini(png: bytes, label: str) -> Literal["unavailable", "found", "uncertain"]:
+    from planproof_feedback.offline import offline_enabled
+    if offline_enabled():
+        return 'unavailable'
     config = gemini_config()
     if config is None:
         return "unavailable"
@@ -312,9 +319,21 @@ def get_page_frame(document_id: str) -> PageFrame:
 
 @app.get("/api/v1/agent")
 def question_agent_status():
-    from agent_profile import active_profile
+    from agent_profile import OPEN,active_profile
 
     profile = active_profile()
+    if profile==OPEN:
+        from open_model_transport import settings as open_settings
+        try:
+            _,model=open_settings()
+            return {'configured':True,'model':model,'connection_verified':False,'agent_profile':profile,
+                    'provider':'open-model-loopback','hosted_calls':0}
+        except (ValueError,OSError):
+            return {'configured':False,'model':None,'connection_verified':False,'agent_profile':profile,
+                    'provider':'open-model-loopback','hosted_calls':0}
+    from planproof_feedback.offline import offline_enabled
+    if profile=='scene-v1' and offline_enabled():
+        return {'configured':True,'model':'Local ONNX + native PDF','connection_verified':False,'agent_profile':profile,'offline':True}
     try:
         _, model = question_agent_settings()
         return {"configured": True, "model": model, "connection_verified": False, "agent_profile": profile}
@@ -358,6 +377,76 @@ def reason_about_drawing(document_id: str, request: QuestionRequest):
         citation["page_index"] = number - 1
     return {**result, "source": frame_for(document_id, number, page),
             "image_url": f"/api/documents/{document_id}/image"}
+
+
+@app.get('/api/v1/documents/{document_id}/scene')
+def read_drawing_scene(document_id: str):
+    from agent_profile import SCENE, active_profile
+    if active_profile()!=SCENE:
+        raise HTTPException(404,'Scene profile is not enabled.')
+    from scene_agent import stored_scene
+    _,page=get_page(document_id)
+    _,scene=stored_scene(page)
+    if scene is None:
+        raise HTTPException(404,'No scene has been extracted for this source and reader configuration.')
+    return scene.model_dump()
+
+
+@app.patch('/api/v1/documents/{document_id}/scene')
+def correct_drawing_scene(document_id: str, edit: SceneEdit):
+    from agent_profile import SCENE, active_profile
+    if active_profile()!=SCENE:
+        raise HTTPException(404,'Scene profile is not enabled.')
+    from scene_agent import stored_scene
+    from scene_edits import correct
+    from scene_store import RevisionConflict
+    _,page=get_page(document_id)
+    store,scene=stored_scene(page)
+    if scene is None:
+        raise HTTPException(404,'Extract the drawing scene before correcting it.')
+    try:
+        return correct(store,scene,edit).model_dump()
+    except RevisionConflict as exc:
+        raise HTTPException(409,'The scene changed; reload it before applying corrections.') from exc
+    except ValueError as exc:
+        raise HTTPException(422,'The correction contains invalid source geometry or references.') from exc
+
+
+def current_scene_for_verification(document_id):
+    from agent_profile import SCENE, active_profile
+    from scene_agent import stored_scene
+    if active_profile() != SCENE:
+        raise HTTPException(404, 'Scene profile is not enabled.')
+    _, page = get_page(document_id)
+    _, scene = stored_scene(page)
+    if scene is None:
+        raise HTTPException(404, 'Extract the drawing inventory before reviewing its calculation.')
+    if scene.source_sha256 != page.source_sha256:
+        raise HTTPException(409, 'The stored inventory belongs to another original source.')
+    return scene
+
+
+def execute_scene_review(document_id, request, operation):
+    from scene_store import RevisionConflict
+    scene = current_scene_for_verification(document_id)
+    try:
+        return operation(scene, request)
+    except RevisionConflict as exc:
+        raise HTTPException(409, 'The drawing inventory changed; ask again or reload before reviewing it.') from exc
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(422, 'This calculation cannot be replayed against the recorded source and evidence.') from exc
+
+
+@app.post('/api/v1/documents/{document_id}/scene/verify')
+def verify_drawing_calculation(document_id: str, request: VerifyCalculation):
+    from scene_verification import verify
+    return execute_scene_review(document_id, request, verify)
+
+
+@app.post('/api/v1/documents/{document_id}/scene/compare')
+def compare_drawing_calculations(document_id: str, request: CompareCalculations):
+    from scene_verification import compare
+    return execute_scene_review(document_id, request, compare)
 
 
 def run_door_count(

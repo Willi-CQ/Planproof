@@ -16,6 +16,7 @@ The root README remains empty at the owner's request.
 | ML-assisted room boundaries and local context | [Room rules and measured limits](deterministic-evidence/ROOM_BOUNDARIES.md) |
 | Visual and agent self-feedback | [Nemotron package](../feedback/README.md) |
 | Question comparison and artifact preservation | [Comparison contract](../feedback/COMPARISON.md) |
+| Post-Junction LoRA training, model assets and original-pixel research | [Research release](POST_JUNCTION_RESEARCH.md) |
 
 ## Source preservation
 
@@ -27,7 +28,9 @@ instructions. Superseded implementation branches can be removed after main's
 remote commit is verified; teammates' unmerged branches remain separate.
 
 Datasets, evaluation drawings/labels, generated dashboards and run archives stay
-local. Only the explicitly approved model baseline is included through Git LFS.
+local. The approved model baseline remains in Git LFS. Four additional trained
+LoRA adapters are distributed as hash-pinned GitHub release assets, with their
+model cards and restore manifest under `models/lora-v1/`.
 Private instructions, knowledge files and real credentials are excluded; the
 empty `.env.example` describes the credential variable to set locally.
 

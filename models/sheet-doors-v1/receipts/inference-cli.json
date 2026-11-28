@@ -1,0 +1,35 @@
+{
+  "checks": [
+    "arch01-raster",
+    "arch01-hint",
+    "arch01-automatic",
+    "arch02-raster",
+    "arch02-hint",
+    "arch02-automatic",
+    "upper-floor-single-model-review",
+    "home01-connected-frames",
+    "home01-vector",
+    "home02-connected-frames",
+    "home02-vector",
+    "image-pdf-example-coordinates",
+    "image-pdf-auto-fallback"
+  ],
+  "versions": {
+    "torch": "2.11.0+cpu",
+    "pillow": "13.0.0",
+    "numpy": "2.1.3",
+    "opencv-python-headless": "4.14.0.94",
+    "PyMuPDF": "1.26.7",
+    "scipy": "1.16.3"
+  },
+  "source_sha256": "005a58a548eb510c4babe7ab659a32d7b25d7830796d4381b1dfb4453f4853bf",
+  "weights_sha256": "96a60af10bcde11b02f8422b7b8ef4b6a6022524ef478c0dc5ee6f3b3600a4f8",
+  "source_files": {
+    "detector.py": "ff6acbaa53e7ba6993da77e853a89d084065eea25dd8d1f759061b8c1184b045",
+    "infer.py": "1944950c94a17d82d690aee517e770ffc908b2f66009406433d96b13b07d3c5a",
+    "exemplar.py": "5d2d07c6d4cc05e309697b953d16b229acb7f68f4b40381710b07ebef0017302",
+    "vector_doors.py": "ea4e5fe91024af84d372f189595291b83d0a875472ef20bed8c40db0d0ce6743",
+    "automatic.py": "0de6fa50354971e4fba28e8be44cd630c77bdf1025ed03f7242b3729c4af6ae8",
+    "mark_frames.py": "026cd65e60e7e5620320fb08bbb31391e42a13b073fe3730708b04558e244672"
+  }
+}

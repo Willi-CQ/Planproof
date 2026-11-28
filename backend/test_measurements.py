@@ -377,6 +377,23 @@ def test_full_scripted_tool_flow_and_token_recovery_preserve_provenance():
     assert record["result"]["citations"] and record["result"]["formula"]
 
 
+def test_missing_area_receipt_has_static_repair_then_requires_real_calculation():
+    a=agent(
+        response('submit_answer',{**final(),'answer':251.12,'unit':'ft2','explanation':'PRIVATE-SOURCE-PROSE'}),
+        response('calculate_area',rectangle_request()),
+        response('submit_answer',{**final(),'answer':251.12,'unit':'ft2','measurement_id':'M1'}),
+        mode='visual_only',allow=False,
+    )
+    result=a.run()
+    rejected=result['tool_trace'][0]['result']
+    assert rejected['error_code']=='AreaMeasurementRequired'
+    assert 'Call calculate_area' in rejected['instruction'] and 'measurement_id' in rejected['instruction']
+    assert 'PRIVATE-SOURCE-PROSE' not in rejected['instruction']
+    assert result['status']=='ok' and result['answer']['answer']==251.12
+    assert result['measurement']['measurement_id']=='M1'
+    assert result['measurement']['citations'] and result['measurement']['formula']
+
+
 def test_tool_validation_reason_is_available_for_input_repair():
     request = polygon_request()
     request["anchors"][1]["dimension"]["text"] = "80 m"

@@ -24,6 +24,9 @@ export interface AgentResult {
   reader_reason?: string;
   reader_input?: {representation: "original" | "page" | "image"; sha256: string; page: number;
     width: number; height: number; coordinates: string};
+  agent_profile?: string;
+  scene?: { key: string; revision: number; cached?: boolean };
+  computation?: SceneCalculation;
   answer?: {
     status: string;
     answer: number | string | null;
@@ -35,7 +38,7 @@ export interface AgentResult {
     briefing?: { section: "answer" | "basis" | "limitation"; text: string; citations: number[] }[];
     citation_details?: { citation: number; kind: "text" | "detection" | "measurement"; label: string }[];
   } | null;
-  source?: { width: number; height: number; page_index: number; raster_sha256?: string };
+  source?: { width: number; height: number; page_index: number; raster_sha256?: string; source_sha256?: string };
   measurement?: { approximate: boolean; boundary_basis?: string; formula?: string };
   canonical_citations?: Citation[];
   completion_reason?: "inspection_incomplete" | "source_insufficient" | "clarification_needed" | "answered";
@@ -59,6 +62,51 @@ export interface AgentResult {
     token_repair_succeeded?: boolean;
     retry_after_seconds?: number;
   };
+}
+export interface ScenePlan {
+  queries: Record<string, { operation: string; selection: { category: string; ids?: string[]; exclude_ids?: string[]; [key: string]: unknown }; [key: string]: unknown }>;
+  formula?: string | null;
+  unit: string;
+  assumptions?: Record<string, number>;
+  assumption_units?: Record<string, string>;
+  interpretation?: string;
+}
+export interface SceneCalculation {
+  value: number | string;
+  unit: string;
+  object_ids: string[];
+  steps: { query: string; operation: string; value: number | string; unit: string; object_ids: string[] }[];
+  method: string;
+  scene_key: string;
+  scene_revision: number;
+  plan: ScenePlan;
+}
+export interface SceneProof {
+  matched: boolean;
+  scene_revision: number;
+  meaning: string;
+  visual_grounding: string;
+  objects: { id: string; category: string; label: string; number: string; method: string; canonical_bbox: number[]; polygon?: number[][]; page_index: number }[];
+  measurement_replays?: { object_id: string; value_m2: number; denominator: number; polygon_area_px2: number; pdf_to_canonical_determinant: number; metres_per_pdf_point: number; paper_format: string; independently_calibrated: boolean }[];
+  calculation: SceneCalculation;
+}
+export interface SceneComparison {
+  original: SceneCalculation;
+  proposed: SceneCalculation;
+  removed_ids: string[];
+  added_ids: string[];
+  value_delta: number | null;
+}
+export async function reviewScene<T>(documentId: string, action: "verify" | "compare", body: unknown): Promise<T> {
+  return readResponse<T>(await fetch(`/api/v1/documents/${encodeURIComponent(documentId)}/scene/${action}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  }));
+}
+export async function correctScene(documentId: string, revision: number, removeIds: string[], note: string): Promise<{ revision: number }> {
+  return readResponse<{ revision: number }>(await fetch(`/api/v1/documents/${encodeURIComponent(documentId)}/scene`, {
+    method: "PATCH", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ expected_revision: revision, remove_ids: removeIds, note }),
+  }));
 }
 export interface Permissions {
   allow_gemini: boolean;

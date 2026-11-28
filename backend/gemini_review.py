@@ -64,6 +64,9 @@ def review_crop(png: bytes, frame: PageFrame, evidence: list[Evidence]) -> tuple
 def review_disagreement(
     crop: bytes, crop_bbox: list[int], page_index: int, comparison: Comparison, key: str, model: str
 ) -> Review:
+    from planproof_feedback.offline import offline_enabled
+    if offline_enabled():
+        return Review(status='disabled')
     if len(crop) > MAX_CROP_BYTES:
         return Review(status="outside_scope")
     left, top, _, _ = crop_bbox
@@ -128,6 +131,9 @@ def review_disagreement(
 
 
 def gemini_config() -> tuple[str, str] | None:
+    from planproof_feedback.offline import offline_enabled
+    if offline_enabled():
+        return None
     key = os.getenv("GEMINI_API_KEY", "").strip()
     model = os.getenv("GEMINI_MODEL", "").strip().removeprefix("models/")
     if not key or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model):

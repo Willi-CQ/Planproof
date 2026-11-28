@@ -1,0 +1,24 @@
+{
+  "schema": "planproof-research-release-evidence-v1",
+  "publication_date": "2026-11-28",
+  "historical_room_evaluation_date": "2026-11-25",
+  "original_room_result_sha256": "e7f5807c3574f846b15af279214d52ebc9bafcd17daa05f7af7359c5db0b7fe2",
+  "room_cohort": {
+    "drawings": 12,
+    "interior_points": 121,
+    "hit_iou": 0.75
+  },
+  "room_contour_hits": {
+    "previous": 29,
+    "native_pixels": 41,
+    "junction_only": 46,
+    "combined": 57
+  },
+  "paired_changes": {
+    "wins": 29,
+    "losses": 1
+  },
+  "results_recomputed_during_publication": false,
+  "data_or_private_keys_included": false,
+  "model_registry": "../models/lora-v1/manifest.json"
+}

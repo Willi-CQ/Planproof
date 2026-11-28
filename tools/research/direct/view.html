@@ -1,0 +1,608 @@
+<!doctype html>
+<html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PlanProof · Antworten prüfen</title>
+<style>
+*{box-sizing:border-box}
+:root{--paper:#f4f2ec;--ink:#1b2e29;--muted:#52645e;--line:#d3d9d1;--accent:#126455}
+body{margin:0;color:var(--ink);background:var(--paper);font:16px/1.48 "Inter","Segoe UI",sans-serif}
+button,select,input,textarea{font:inherit;color:inherit}
+button,select,.file{padding:.45rem .75rem;border:1px solid #bdc9bd;background:#fff;border-radius:.45rem;cursor:pointer;line-height:1.35}
+button:hover,.file:hover{background:#e9eeea}button:disabled{opacity:.45;cursor:default}button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,.file:focus-within{outline:3px solid #f49e3f;outline-offset:2px}
+button[aria-pressed=true]{background:#214b40;border-color:#214b40;color:white}.file{display:inline-grid;position:relative;overflow:hidden}.file input{position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
+header{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;background:#163c34;color:white;padding:.7rem clamp(1rem,3vw,3rem)}
+.brand{font-size:1.2rem;letter-spacing:-.04em;font-weight:700}.brand span{margin-left:.7rem;font:normal 1.05rem Georgia,serif;letter-spacing:0;color:#e2ecdf}
+.actions,.controls,.steps,.review-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem}
+header .actions{font-size:.84rem}header .actions button,header .file{color:#203e35}.steps button:last-child{background:var(--accent);border-color:var(--accent);color:white}
+main{padding:1rem clamp(.7rem,2vw,2rem) 2rem;max-width:2100px;margin:0 auto}
+nav{display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap;margin-bottom:.8rem}nav select{min-width:0;max-width:100%;text-overflow:ellipsis}.steps{margin-left:auto}
+.workspace{display:grid;grid-template-columns:minmax(0,1.48fr) minmax(325px,.83fr);gap:1rem;align-items:start}
+.sheet,.review{border:1px solid var(--line);background:#fff;border-radius:.8rem;min-width:0;overflow:hidden}
+.sheet-head,.sheet-foot{display:flex;align-items:center;justify-content:space-between;gap:.5rem;flex-wrap:wrap;padding:.65rem .9rem;background:#e9ece4}
+.sheet-head h2{font:600 .98rem/1.3 "Segoe UI",sans-serif;margin:0}
+.sheet-foot{font-size:.77rem;color:var(--muted)}a{color:#154f43}
+.zoom{font-variant-numeric:tabular-nums;min-width:3.5rem;text-align:center;font-size:.87rem}
+.stage{height:clamp(400px,72vh,1050px);width:100%;overflow:auto;overscroll-behavior:contain;background-color:#d9ddd3;background-image:radial-gradient(#b0baac 1px,transparent 1px);background-size:12px 12px}
+.pageboard{width:max-content;min-width:100%;height:max-content;min-height:100%;display:grid;place-items:center}
+.canvas{width:1px;height:1px;position:relative;box-shadow:0 2px 14px #1c30243d;background:white}
+.canvas img,.canvas svg{display:block;width:100%;height:100%}.canvas svg{position:absolute;inset:0;pointer-events:none;overflow:visible}
+.review{padding:clamp(.9rem,2vw,1.65rem)}.meta{font-size:.8rem;color:var(--muted);margin:0 0 .45rem;letter-spacing:.02em}
+h1{font:normal clamp(1.6rem,2.5vw,2.75rem)/1.12 Georgia,"Times New Roman",serif;letter-spacing:-.025em;margin:0 0 .8rem;overflow-wrap:anywhere}
+.context,.system,.status,.privacy{font-size:.85rem;color:var(--muted)}.context{margin:0 0 .7rem}.answer{margin:1rem 0;border-top:2px solid #488777;padding-top:.65rem}.system{margin:0 0 .45rem;font-weight:650}
+.verbatim{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;font-size:1.06rem;line-height:1.55}.reason{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted);margin:.3rem 0}.status{margin:.45rem 0}
+.markrow{display:flex;flex-wrap:wrap;gap:.4rem;margin:.4rem 0}.markrow:empty{display:none}.markrow button{font-size:.85rem}
+details{border-top:1px solid var(--line);padding:.65rem 0}summary{color:#315347;cursor:pointer}
+pre{overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;max-height:22rem;font: .8rem/1.45 "Consolas",monospace}
+.score{border:0;padding:0;margin:1.05rem 0 0}.score legend{font-weight:650;padding:0;margin:0 0 .55rem}.score label{display:block;margin:.65rem 0 .2rem;font-size:.85rem;color:var(--muted)}
+textarea{resize:vertical;width:100%;min-height:3.1rem;padding:.5rem .65rem;border:1px solid var(--line);border-radius:.4rem}
+.progress{height:.26rem;background:#dce3da;border-radius:1rem;margin-top:.7rem}.progress div{height:100%;background:#238267;border-radius:1rem}
+#notice{font-size:.83rem;color:#324a3c;margin-top:.35rem;min-height:1.2em}.warn{color:#7a301d!important}
+.after{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;justify-content:space-between;margin-top:1rem}
+.privacy{margin:.7rem 0}.secondary{margin-top:.85rem}.secondary .answer{border-top:0}.id{font-variant-numeric:tabular-nums}
+.evidence{margin:.7rem 0;padding:.66rem .8rem;background:#eff5f0;border-left:3px solid #337660;border-radius:.25rem}.evidence.missing{background:#fcf2e9;border-color:#b55a28}.evidence h2{font-size:.96rem;margin:0 0 .2rem}.evidence p{font-size:.86rem;margin:.2rem 0;overflow-wrap:anywhere}.claim{border-top:1px solid #c4d3ca;margin-top:.55rem;padding-top:.45rem}.loc{font-weight:650}.src-btn{margin:.15rem .3rem .15rem 0;font-size:.82rem}.evidence small{color:#52645e}.sheet-foot #mark-info{flex-basis:100%;font-weight:600}.comparison{padding:.6rem .9rem;background:#f0f3fa;font-size:.85rem}.comparison p{margin:.35rem 0}.score select{width:100%}#run-switch{font-size:.85rem}#run-switch select{max-width:100%}
+.engineering{margin:.65rem 0;padding:.65rem .8rem;border:2px solid #9d4d25;background:#fff4e8;border-radius:.25rem}.engineering h2{font-size:1rem;margin:0}.engineering p{font-size:.9rem;margin:.2rem 0}#previous-grade{margin:.4rem 0;font-size:.82rem;color:#744422}
+[hidden]{display:none!important}
+.source-detail{margin:.5rem 0 .8rem;padding:.55rem;background:#fff;border:1px solid var(--line);border-radius:.45rem;break-inside:avoid}
+.source-detail .src-btn{display:block;width:100%;margin:0;padding:0;overflow:hidden;text-align:left;background:white}
+.source-detail .source-name{display:block;padding:.3rem .55rem;font-weight:650;overflow-wrap:anywhere}
+.crop-frame{position:relative;display:block;width:100%;margin:auto;background:#f7f7f3}
+.crop-frame canvas{display:block;width:100%;height:auto}
+.crop-frame svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.opening-comparison{border-top:1px solid var(--line);margin:.65rem 0;padding-top:.45rem}
+.opening-comparison h2{font-size:1rem;margin:.1rem 0}.opening-comparison p{font-size:.84rem;margin:.3rem 0}
+.comparison-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem;margin:.4rem 0}
+.comparison-pair{row-gap:0}
+.comparison-pair figure{min-width:0;margin:0;border:1px solid var(--line);background:#fff;display:grid;grid-row:span 2;grid-template-rows:subgrid;align-items:start}
+#pair-large .comparison-pair figure{grid-row:span 3}
+@media(max-width:600px){#pair-large .comparison-pair{grid-template-columns:1fr;gap:.5rem}#pair-large .comparison-pair figure{display:block;grid-row:auto}}
+.comparison-pair figcaption{align-self:stretch;font-size:.8rem;font-weight:650;padding:.25rem .4rem;background:#eff3ee}
+.pair-legend{font-size:.78rem;line-height:1.4;overflow-wrap:anywhere}.pair-tools{display:flex;justify-content:space-between;align-items:center;gap:.3rem}
+.pair-tools button{font-size:.77rem;padding:.25rem .5rem}
+#pair-dialog{width:min(96vw,1200px);max-height:95vh;border:1px solid var(--line);border-radius:.6rem;padding:1rem;color:var(--ink)}
+#pair-dialog::backdrop{background:#122a23b8}
+@media(max-width:780px){.workspace>.review{grid-row:1}.workspace>.sheet{grid-row:2}}
+.source-meta{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:.15rem .5rem;margin-top:.35rem;font-size:.78rem;color:var(--muted)}
+.source-meta label{cursor:pointer;color:var(--ink)}.source-meta input{vertical-align:middle}
+.source-coordinates{display:block;font: .73rem/1.4 Consolas,monospace;color:var(--muted);overflow-wrap:anywhere}
+.arithmetic{padding:.6rem .8rem;border:1px solid #c2d3c5;background:#f6faf5;margin:.65rem 0;border-radius:.35rem}
+.arithmetic h2{font-size:.94rem;margin:0 0 .2rem}.arithmetic p,.arithmetic ol{font-size:.86rem;margin:.3em 0}
+.paired-sources{margin:.35rem 0 0;padding-top:.3rem;border-top:1px solid var(--line)}
+.paired-sources p{margin:.15rem 0;font-size:.8rem}.paired-sources button{font-size:.78rem;padding:.2rem .45rem;margin:.2rem .25rem 0 0}
+@media(min-width:1000px){.comparison>div{max-height:32vh;overflow:auto;overscroll-behavior:contain}.sheet:has(.comparison>div:not([hidden])) .stage{height:42vh;min-height:190px}}
+.evidence .source-issues{color:#763a22;font-size:.86rem;margin:.35rem 0;padding-left:1.25rem}
+@media(min-width:1000px){.sheet{position:sticky;top:.5rem}}
+@media(max-width:780px){.workspace{grid-template-columns:1fr}.stage{height:40svh;min-height:215px}.sheet-head{padding:.42rem .65rem}.sheet-foot{padding:.35rem .65rem}.sheet-head h2{font-size:.83rem;flex-basis:100%}.workspace{gap:.65rem}main{padding-top:.65rem}.review{padding:.85rem}.controls button,.steps button,select{padding:.4rem .55rem}.brand span{font-size:.93rem}header{padding:.5rem .8rem}.sheet-foot a{max-width:80%;overflow-wrap:anywhere}.steps{margin-left:0}.actions{gap:.3rem}}
+@page{size:A4 portrait;margin:12mm}
+#printout{display:none}
+@media print{body{background:white;color:#162b25;font:10pt/1.35 Arial,sans-serif}body>header,main{display:none!important}#printout{display:block}#printout h1{font:600 17pt/1.2 Georgia,serif;margin:.2em 0}#printout h2{font:600 11pt/1.2 Arial,sans-serif;margin:.6em 0 .15em}#printout p{margin:.25em 0;white-space:pre-wrap;overflow-wrap:anywhere}#printout figure{margin:2mm 0;break-inside:avoid}#printout svg{display:block;width:100%;height:132mm}#printout figcaption,#printout .meta{color:#38493f;font-size:8pt}#printout .src-btn{color:#182e26;background:white;border:0;padding:0;margin:0 .4em 0 0;font-size:9pt}#printout .evidence{border:0;padding:0;margin:.3em 0;background:white}#printout .claim{break-inside:avoid}#printout,.canvas{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+</style>
+<style media="print">
+ #printout .source-detail{max-width:90mm;padding:1mm}
+ #printout .source-detail .src-btn{display:block;width:100%;text-align:left;margin:0}
+ #printout .crop-frame svg{height:100%;width:100%}
+ #printout .source-meta label{display:none}
+ #printout .paired-sources button{display:none}
+ #printout .claim{break-inside:auto}
+</style>
+<dialog id="pair-dialog" aria-label="Bildvergleich vergrößert"><form method="dialog"><button>Schließen</button></form><div id="pair-large"></div></dialog>
+<header><div class="brand">PlanProof<span>Antworten prüfen</span></div><div class="actions"><button id="print">Frage als PDF drucken</button><button id="export">Bewertungen exportieren</button><label class="file">Importieren<input id="import" type="file" accept=".json,application/json" aria-label="Bewertungen importieren"></label></div></header>
+<main>
+<p id="run-switch" hidden><label>Modelllauf <select id="run"></select></label></p>
+<nav aria-label="Fragen"><select id="sheets" aria-label="Zeichnung auswählen"></select><select id="jump" aria-label="Frage auswählen"></select><div class="steps"><button id="prev">← Zurück</button><button id="next">Weiter →</button></div></nav>
+<div class="workspace">
+<section class="sheet" aria-label="Zeichnung"><div class="sheet-head"><h2 id="sheet-title"></h2><div class="controls"><button id="minus" title="Verkleinern" aria-label="Verkleinern">−</button><span class="zoom" id="zoom"></span><button id="plus" title="Vergrößern" aria-label="Vergrößern">+</button><button id="fit">Einpassen</button></div></div>
+<div class="stage" id="stage" tabindex="0" aria-label="Zoombare Originalzeichnung"><div class="pageboard"><div class="canvas" id="canvas"><img id="drawing" draggable="false" alt=""><svg id="overlay" aria-hidden="true"></svg></div></div></div>
+<div class="sheet-foot"><span id="sheet-info"></span><a id="source" target="_blank" rel="noreferrer">Archivquelle ↗</a><span id="mark-info" aria-live="polite"></span><button id="restore-marks" hidden>Modellmarkierungen zeigen</button></div>
+<div id="independent" class="comparison" hidden></div><div id="contours" class="comparison" hidden></div></section>
+<article class="review" id="card"><p class="meta" id="meta"></p><h1 id="question"></h1><p class="context" id="context"></p>
+<div id="primary"></div>
+<fieldset class="score"><legend>Wie bewertest du diese Antwort?</legend><div class="review-actions" id="grades"><button data-grade="correct">Richtig</button><button data-grade="partial">Teilweise</button><button data-grade="wrong">Falsch</button><button data-grade="unassessable">Nicht beurteilbar</button></div><label for="source-grade">Visueller Nachweis</label><select id="source-grade"><option value="">Noch offen</option><option value="supports">Stützt die Aussage</option><option value="wrong_place">Zeigt auf die falsche Stelle</option><option value="incomplete">Deckt nur einen Teil ab</option><option value="missing">Fehlt</option></select>
+<label for="description-grade">Vollständigkeit der Beschreibung</label>
+<select id="description-grade"><option value="">Noch offen</option><option value="complete">Vollständig</option><option value="incomplete">Lückenhaft</option><option value="unclear">Unklar</option></select>
+<label for="note">Korrektur oder Hinweis (optional)</label><textarea id="note" rows="2" maxlength="6000"></textarea></fieldset>
+<p id="previous-grade" hidden>Dein früheres Quellenurteil „Stützt die Aussage“ ist im Export erhalten. Der aktualisierte Prüfstand weist einen fehlenden Tragwerksnachweis aus.</p>
+<details class="secondary" id="other"><summary>Antwort des Vercel-Readers vergleichen</summary><div id="secondary"></div></details>
+<div class="after"><span id="progress" class="id"></span><button id="open">Nächste offene Frage</button></div><div class="progress"><div id="bar"></div></div>
+<div id="notice" role="status" aria-live="polite"></div>
+</article></div></main><section id="printout" aria-hidden="true"></section>
+<script type="application/json" id="dataset">__DIRECT_DATA__</script>
+<script>
+"use strict";
+const data=JSON.parse(document.getElementById("dataset").textContent);
+const $=id=>document.getElementById(id);
+const make=(tag,text,cl)=>{const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cl)el.className=cl;return el;};
+const questions=data.questions, sheets=new Map(data.sheets.map(s=>[s.id,s]));
+let primary=data.primary;
+const grades=new Set(["correct","partial","wrong","unassessable"]);
+const reviewId=()=>data.reviews[primary], storeKey=()=>"planproof-direct-"+reviewId();
+const evidenceGrades=new Set(["","supports","wrong_place","incomplete","missing"]);
+const descriptionGrades=new Set(["","complete","incomplete","unclear"]);
+const validationId=()=>data.validations[primary];
+const problemCodes=r=>(Array.isArray(r.evidence_issues)?r.evidence_issues:[]).map(issue=>String(issue).split(":").pop());
+const engineeringReview=r=>problemCodes(r).includes("intervention_requires_engineering_review");
+let index=0, state={rows:{}}, selectedSheet="", zoom=1, fitScale=1, activeMarks=[], activeSystem="", highlight=null, comparison=[], compareVisible=false;
+let contours=[],contoursVisible=false;
+const isComparison=m=>m.system==="independent"||m.system==="contour";
+const sourceColor=m=>({independent:"#344da2",reader:"#08736b",contour:"#783988",editorial:"#006c56"}[m.system]||"#aa4009");
+const sourceNumber=m=>({independent:"V",contour:"K",editorial:"A"}[m.system]||"")+m.number;
+const alertUser=(s,warn=false)=>{$("notice").textContent=s;$("notice").classList.toggle("warn",warn);};
+function save(){try{localStorage.setItem(storeKey(),JSON.stringify({rows:state.rows,index,validation_sha256:validationId()}));}catch{alertUser("Der Browser konnte den Zwischenstand nicht sichern. Bitte exportiere deine Bewertungen.",true);}}
+function sanitizeRows(rows,earlierValidation=false){
+ const clean={};if(!rows||typeof rows!=="object"||Array.isArray(rows))throw Error("Ungültige Bewertungen.");
+ for(const [id,row] of Object.entries(rows)){
+  const q=questions.find(v=>v.id===id);
+  if(!q||!row||typeof row!=="object"||(row.grade!==null&&!grades.has(row.grade))||typeof row.note!=="string"||row.note.length>6000||!evidenceGrades.has(row.evidence_grade??""))throw Error("Ungültiger Eintrag in der Bewertungsdatei.");
+  if(!descriptionGrades.has(row.description_grade??""))throw Error("Ungültiges Beschreibungsurteil in der Bewertungsdatei.");
+  const faults=row.wrong_regions??[],validIds=evidenceFor(primary,data.systems[primary].rows[id],sheets.get(q.sheet_id)).map(m=>m.id);
+  if(!Array.isArray(faults)||new Set(faults).size!==faults.length||faults.some(v=>!validIds.includes(v)))throw Error("Unbekannte Fundstelle in der Bewertungsdatei.");
+  if(row.evidence_grade==="supports"&&!validIds.length)throw Error("Ohne Modellfundstelle lässt sich keine visuelle Bestätigung importieren.");
+  let sourceGrade=row.evidence_grade??"",earlier=row.earlier_evidence_grade??"";
+  const blocked=engineeringReview(data.systems[primary].rows[id].response);
+  if(earlier!==""&&(earlier!=="supports"||!blocked))throw Error("Unbekanntes früheres Quellenurteil.");
+  if(blocked&&sourceGrade==="supports"){
+   if(!earlierValidation)throw Error("Ein Tragwerksnachweis fehlt für diese visuelle Bestätigung.");
+   earlier=sourceGrade;sourceGrade="";
+  }
+  clean[id]={grade:row.grade,note:row.note,evidence_grade:sourceGrade,description_grade:row.description_grade??"",wrong_regions:faults,earlier_evidence_grade:earlier};
+ }return clean;
+}
+function loadState(){index=0;state={rows:{}};try{const old=JSON.parse(localStorage.getItem(storeKey())||"null");if(old){state.rows=sanitizeRows(old.rows,(old.validation_sha256??reviewId())!==validationId());if(Number.isInteger(old.index)&&old.index>=0&&old.index<questions.length)index=old.index;}}catch{alertUser("Ein gespeicherter Zwischenstand ließ sich nicht laden.",true);}}
+if(data.systems.previous){$("run-switch").hidden=false;$("run").add(new Option(data.primary==="reader"?"Aktuell · Vercel-Reader":"Aktuell · Modell mit Quellenauftrag",data.primary));$("run").add(new Option("Früherer Modelllauf · Freitext","previous"));}
+for(const [key,sheet] of sheets)$("sheets").add(new Option(key+" · "+sheet.title.split("—")[0].trim(),key));
+function current(){return questions[index];}
+function row(){return state.rows[current().id]||(state.rows[current().id]={grade:null,note:"",evidence_grade:"",wrong_regions:[]});}
+function progress(){
+ const n=Object.values(state.rows).filter(r=>grades.has(r.grade)).length;
+ $("progress").textContent=n+" / "+questions.length+" bewertet";$("bar").style.width=(100*n/questions.length)+"%";$("open").disabled=n===questions.length;
+ document.querySelectorAll("[data-grade]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.grade===row().grade)));
+}
+const xml="http://www.w3.org/2000/svg";
+const numeric=v=>Number.isFinite(v);
+function evidenceFor(key,record,sheet){
+ const r=record.response,t=record.transport||{};
+ // Coordinates must identify the actual transmitted raster. A cropped or unidentified derivative stays unmarked.
+ const framed=r.coordinates==="image_pixels"&&numeric(r.width)&&numeric(r.height)&&r.width>0&&r.height>0;
+ const original=r.source_sha256===sheet.sha256&&r.width===sheet.width&&r.height===sheet.height;
+ const scaled=t.full_frame===true&&t.original_sha256===sheet.sha256&&typeof r.source_sha256==="string"&&/^[0-9a-f]{64}$/.test(r.source_sha256)&&t.payload_sha256===r.source_sha256&&r.width===t.payload_width&&r.height===t.payload_height&&t.original_width===sheet.width&&t.original_height===sheet.height;
+ const matchingFrame=record.transport?scaled:original;
+ if(!framed||!matchingFrame||!Array.isArray(r.evidence))return [];
+ const W=r.width,H=r.height,point=p=>Array.isArray(p)&&p.length===2&&p.every(numeric)&&p[0]>=0&&p[0]<=W&&p[1]>=0&&p[1]<=H;
+ const output=[],ids=new Map();
+ for(const ev of r.evidence)if(ev?.id)ids.set(ev.id,(ids.get(ev.id)||0)+1);
+ for(const ev of r.evidence){
+  if(!ev||typeof ev.id!=="string"||!ev.id.trim()||ids.get(ev.id)!==1)continue;let tag="",coords=[],isBox=false;
+  if(Array.isArray(ev.polygon)&&ev.polygon.length>=3&&ev.polygon.every(point)&&ev.polygon.reduce((a,p,i,ps)=>{const b=ps[(i+1)%ps.length];return a+p[0]*b[1]-b[0]*p[1];},0)!==0){tag="polygon";coords=ev.polygon;}
+  else if(Array.isArray(ev.line)&&ev.line.length>=2&&ev.line.every(point)&&ev.line.some(p=>p[0]!==ev.line[0][0]||p[1]!==ev.line[0][1])){tag="polyline";coords=ev.line;}
+  else if(Array.isArray(ev.bbox)&&ev.bbox.length===4&&ev.bbox.every(numeric)){const [x,y,X,Y]=ev.bbox;if(point([x,y])&&point([X,Y])&&x<X&&y<Y){tag="polygon";coords=[[x,y],[X,y],[X,Y],[x,Y]];isBox=true;}}
+  if(coords.length)output.push({id:ev.id,number:output.length+1,tag,isBox,coords:coords.map(p=>[p[0]*sheet.width/W,p[1]*sheet.height/H]),label:String(ev.text||ev.role||ev.kind||"Beleg"),role:ev.role,origin:ev.origin||ev.method,query:ev.query,modelSourceIds:ev.model_source_ids,seed:ev.seed_px,regionId:ev.region_id,alignment:ev.alignment_by_model_source,system:key});
+ }return output;
+}
+function svgNode(tag,attrs){const n=document.createElementNS(xml,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,String(v));return n;}
+function drawMarks(){
+ const svg=$("overlay"),sheet=sheets.get(current().sheet_id);svg.replaceChildren();
+ const label=activeSystem==="reader"?"Reader":"Modell";
+ $("mark-info").textContent=activeMarks.length?label+" · "+activeMarks.length+" markierte Fundstelle"+(activeMarks.length===1?"":"n"):"Keine darstellbare Fundstelle vom "+label+".";
+ $("restore-marks").hidden=activeSystem===primary;
+ appendMarks(svg,[...activeMarks,...(compareVisible?comparison:[]),...(contoursVisible?contours:[])],sheet,1/(fitScale*zoom));
+}
+function appendMarks(svg,marks,sheet,u){
+ const occupied=[],badges=svgNode("g",{"class":"badges","pointer-events":"none"});
+ for(const m of marks){
+  const independent=isComparison(m),selected=highlight===m;
+  const color=sourceColor(m),num=sourceNumber(m);
+  const g=svgNode("g",{"data-source":m.system,"data-evidence":m.id});
+  g.append(svgNode(m.tag,{points:m.coords.map(p=>p.join(",")).join(" "),fill:m.tag==="polygon"?color:"none","fill-opacity":selected?".18":".10",stroke:color,"stroke-width":selected?4:2.5,"vector-effect":"non-scaling-stroke","stroke-linejoin":"round"}));
+  const r=independent?11:10;
+  const ax=Math.min(...m.coords.map(p=>p[0])),ay=Math.min(...m.coords.map(p=>p[1]));
+  const clamp=(v,limit)=>Math.max(r*u,Math.min(limit-r*u,v));
+  let x=clamp(ax,sheet.width),y=clamp(ay,sheet.height);
+  // Offset only the numeral, keeping the submitted boundary in its original pixels.
+  for(let level=1;level<=4*(occupied.length+1)&&occupied.some(p=>Math.hypot(x-p[0],y-p[1])<22*u);level++){
+   const ring=Math.ceil(level/4),dir=[[1,0],[0,1],[-1,0],[0,-1]][(level-1)%4];
+   x=clamp(ax+dir[0]*24*u*ring,sheet.width);y=clamp(ay+dir[1]*24*u*ring,sheet.height);
+  }
+  occupied.push([x,y]);const badge=svgNode("g",{"data-badge":m.id});
+  if(Math.hypot(x-ax,y-ay)>12*u)badge.append(svgNode("line",{x1:ax,y1:ay,x2:x,y2:y,stroke:color,"stroke-width":"1.5","vector-effect":"non-scaling-stroke"}));
+  badge.append(svgNode("circle",{cx:x,cy:y,r:r*u,fill:color,stroke:"white","stroke-width":1.5,"vector-effect":"non-scaling-stroke"}));
+  const n=svgNode("text",{x,y:y+.34*11*u,fill:"white","font-size":11*u,"font-weight":"bold","text-anchor":"middle"});n.textContent=num;badge.append(n);badges.append(badge);svg.append(g);
+  if(selected)g.classList.add("selected-region");
+ }
+ const selected=svg.querySelector(".selected-region");if(selected)svg.append(selected);svg.append(badges);
+}
+function resize(){const stage=$("stage"),sheet=sheets.get(current().sheet_id);fitScale=Math.min((stage.clientWidth-12)/sheet.width,(stage.clientHeight-12)/sheet.height);fitScale=Math.max(.01,fitScale);
+ $("canvas").style.width=sheet.width*fitScale*zoom+"px";$("canvas").style.height=sheet.height*fitScale*zoom+"px";$("zoom").textContent=Math.round(zoom*100)+" %";$("plus").disabled=zoom>=18;$("minus").disabled=zoom<=1;drawMarks();}
+function setZoom(next,center){const stage=$("stage"),rect=$("canvas").getBoundingClientRect(),frame=stage.getBoundingClientRect();const anchor=center||[Math.min(1,Math.max(0,(frame.left+stage.clientWidth/2-rect.left)/rect.width)),Math.min(1,Math.max(0,(frame.top+stage.clientHeight/2-rect.top)/rect.height))];
+ zoom=Math.max(1,Math.min(18,next));resize();
+ const updated=$("canvas").getBoundingClientRect();stage.scrollLeft+=updated.left-frame.left+anchor[0]*updated.width-stage.clientWidth/2;stage.scrollTop+=updated.top-frame.top+anchor[1]*updated.height-stage.clientHeight/2;}
+function focusMark(mark,marks){if(!isComparison(mark)){activeMarks=marks;activeSystem=mark.system;}highlight=mark;const sheet=sheets.get(current().sheet_id), xs=mark.coords.map(p=>p[0]),ys=mark.coords.map(p=>p[1]),x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
+ const z=.68*Math.min($("stage").clientWidth/((x1-x0||10)*fitScale),$("stage").clientHeight/((y1-y0||10)*fitScale));setZoom(z,[(x0+x1)/2/sheet.width,(y0+y1)/2/sheet.height]);
+ const bounds=$("stage").getBoundingClientRect();if(bounds.top<0||bounds.bottom>window.innerHeight)$("stage").scrollIntoView({block:"nearest"});}
+function format(v){return typeof v==="string"?v:JSON.stringify(v,null,2);}
+function sourceButton(m,marks){const btn=make("button",sourceNumber(m)+" · "+m.label,"src-btn");btn.dataset.evidence=m.id;btn.onclick=()=>focusMark(m,marks);return btn;}
+function openingComparison(key,r,marks,print=false){
+ const sheet=sheets.get(current().sheet_id),box=make("section",undefined,"opening-comparison");
+ const review=key==="vision"?data.editorial?.[current().id]:null;
+ const editorial=review?evidenceFor("editorial",{response:{...review,source_sha256:review.sheet_sha256}},sheet):[];
+ const groups=[],assigned=new Set();
+ for(const claim of r.claims||[]){
+  const sources=marks.filter(m=>claim.evidence_ids?.includes(m.id));
+  groups.push({text:claim.text,sources});sources.forEach(m=>assigned.add(m.id));
+ }
+ const other=marks.filter(m=>!assigned.has(m.id));
+ if(other.length||!groups.length)groups.push({sources:other});
+ box.append(make("h2","Visueller Vergleich"));
+ for(const {text,sources} of groups){
+  const ids=new Set(sources.map(m=>m.id));
+  const checks=key==="vision"?[...comparison,...contours].filter(m=>m.modelSourceIds?.some(id=>ids.has(id))):[];
+  if(!marks.length)checks.push(...editorial);
+  if(text&&groups.length>1)box.append(make("p",text,"loc"));
+  if(!sources.length)box.append(make("p",key==="reader"?"Der Reader hat für diese Aussage keine Stelle markiert.":"Für diese Aussage liegt keine Modellmarkierung vor.","warn"));
+  if(!sources.length&&!checks.length){
+   box.append(make("p","Es gibt keinen lokalisierten Ausschnitt für diese Aussage. Das vollständige Originalblatt ist in der Planansicht verfügbar."));
+   continue;
+  }
+  const rawFirst=!checks.length,panels=[
+   {title:rawFirst||!sources.length?"Originalausschnitt":key==="reader"?"Reader-Markierung":"Modellmarkierung",marks:rawFirst?[]:sources},
+   {title:rawFirst?(key==="reader"?"Reader-Markierung":"Modellmarkierung"):review?"Redaktionelle Sichtprüfung":"Werkzeugvergleich",marks:rawFirst?sources:checks}
+  ];
+  const bounds=cropBounds([...sources,...checks].flatMap(m=>m.coords),sheet);
+  function drawPair(large){
+   const pair=make("div",undefined,"comparison-pair");
+   for(const panel of panels){
+    const figure=make("figure"),frame=cropFrame(sheet,bounds,panel.marks);
+    frame.style.maxWidth=(bounds[2]/bounds[3]*(large?530:205))+"px";
+    figure.append(make("figcaption",panel.title),frame);
+    if(large&&panel.marks.length){
+     const list=make("ul",undefined,"pair-legend");
+     for(const m of panel.marks)list.append(make("li",sourceNumber(m)+" · "+m.label));
+     figure.append(list);
+    }
+    pair.append(figure);
+   }
+   return pair;
+  }
+  const pair=drawPair(false),tools=make("div",undefined,"pair-tools");
+  const legend=[...(sources.length?[key==="reader"?"Türkis · Reader":"Orange · Modell"]:[]),
+   ...(checks.some(m=>m.system==="independent")?["Blau · Schriftzug"]:[]),
+   ...(checks.some(m=>m.system==="contour")?["Violett · Konturvorschlag"]:[]),
+   ...(checks.some(m=>m.system==="editorial")?["Grün · Sichtprüfung durch den Assistenten"]:[])].join("   ");
+  tools.append(make("span",legend,"pair-legend"));
+  if(!print){
+   const zoomButton=make("button","Vergrößern");zoomButton.type="button";
+   zoomButton.onclick=()=>{
+    const enlarged=drawPair(true);
+    $("pair-large").replaceChildren(make("h2",current().question),enlarged,make("p",legend));$("pair-dialog").showModal();
+    // Number the enlarged marks in the same order as the legend. Never shift the geometries.
+    enlarged.querySelectorAll(".crop-frame svg").forEach((svg,i)=>{
+     const u=bounds[2]/Math.max(1,svg.getBoundingClientRect().width);
+     svg.replaceChildren();appendMarks(svg,panels[i].marks,sheet,u);
+    });
+   };tools.append(zoomButton);
+  }
+  box.append(pair,tools);
+  if(review?.observation&&!sources.length)box.append(make("p",review.observation));
+  if(rawFirst)box.append(make("p","Zu dieser Aussage liegt keine zusätzliche Vergleichsmarkierung vor."));
+ }
+ return box;
+}
+const roleNames={target:"Ziel",item:"gezähltes Objekt",candidate:"mögliches Ziel",scale:"Maßstab",dimension:"Maßangabe",value:"Wert"};
+function cropBounds(points,sheet){
+ if(!points.length)return [0,0,sheet.width,sheet.height];
+ const xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);
+ const left=Math.min(...xs),right=Math.max(...xs),top=Math.min(...ys),bottom=Math.max(...ys);
+ // Keep neighbouring geometry visible while preserving the original raster's coordinate frame.
+ const width=right-left,height=bottom-top;
+ const cropHeight=Math.min(sheet.height,Math.max(96,height*1.6,width*.65));
+ const cropWidth=Math.min(sheet.width,Math.max(144,width*1.6,cropHeight*1.72));
+ const x=Math.max(0,Math.min(sheet.width-cropWidth,(left+right-cropWidth)/2));
+ const y=Math.max(0,Math.min(sheet.height-cropHeight,(top+bottom-cropHeight)/2));
+ return [x,y,cropWidth,cropHeight];
+}
+function cropFrame(sheet,bounds,marks){
+ const [x,y,cropWidth,cropHeight]=bounds;
+ const frame=make("span",undefined,"crop-frame");
+ const raster=make("canvas"),scale=Math.min(1,768/cropWidth,480/cropHeight);
+ raster.width=Math.max(1,Math.round(cropWidth*scale));raster.height=Math.max(1,Math.round(cropHeight*scale));
+ const overlay=svgNode("svg",{viewBox:[x,y,cropWidth,cropHeight].join(" "),preserveAspectRatio:"none","aria-hidden":"true"});
+ for(const mark of marks)overlay.append(svgNode(mark.tag,{"data-source":mark.system,"data-evidence":mark.id,points:mark.coords.map(p=>p.join(",")).join(" "),fill:"none",stroke:sourceColor(mark),"stroke-width":2,"vector-effect":"non-scaling-stroke"}));
+ frame.append(raster,overlay);
+ const original=$("drawing");
+ function paint(){
+  if(sheet.id!==selectedSheet||original.naturalWidth!==sheet.width||original.naturalHeight!==sheet.height)return;
+  raster.getContext("2d").drawImage(original,x,y,cropWidth,cropHeight,0,0,raster.width,raster.height);
+  raster.dataset.sheet=sheet.id;
+ }
+ if(original.complete&&original.naturalWidth===sheet.width&&original.naturalHeight===sheet.height)paint();
+ else original.decode().then(paint).catch(()=>{if(frame.isConnected&&sheet.id===selectedSheet)frame.textContent="Originalausschnitt konnte nicht geladen werden.";});
+ return frame;
+}
+function sourceCrop(mark,marks){
+ const sheet=sheets.get(current().sheet_id),frame=cropFrame(sheet,cropBounds(mark.coords,sheet),[mark]),overlay=frame.querySelector("svg");
+ const xs=mark.coords.map(p=>p[0]),ys=mark.coords.map(p=>p[1]);
+ const left=Math.min(...xs),right=Math.max(...xs),top=Math.min(...ys),bottom=Math.max(...ys);
+ const button=sourceButton(mark,marks),name=button.textContent;
+ button.textContent="";button.title="Im Gesamtplan zeigen";button.setAttribute("aria-label",name+" · im Gesamtplan zeigen");
+ button.append(make("span",name,"source-name"),frame);
+ const figure=make("figure",undefined,"source-detail"),caption=make("figcaption"),meta=make("div",undefined,"source-meta");
+ const author=({independent:"Unabhängige Textsuche",reader:"Reader",contour:"Geometrievergleich"}[mark.system]||"Modell");
+ const provenance=[sheet.id,author,roleNames[mark.role]||mark.role,mark.origin].filter(v=>typeof v==="string"&&v).join(" · ");
+ const toggle=make("input");toggle.type="checkbox";toggle.checked=true;
+ const toggleLabel=make("label");toggleLabel.append(toggle,document.createTextNode(" Markierung"));
+ toggle.onchange=()=>{overlay.style.visibility=toggle.checked?"visible":"hidden";};
+ meta.append(make("span",provenance),toggleLabel);
+ const coord=v=>Number.isInteger(v)?v:v.toFixed(1);
+ caption.append(meta,make("span","Originalpixel · ("+[left,top].map(coord).join(", ")+") – ("+[right,bottom].map(coord).join(", ")+")","source-coordinates"));
+ if(isComparison(mark)){
+  if(mark.modelSourceIds?.length)caption.append(make("span","Ausgelöst durch Modellfundstelle "+mark.modelSourceIds.join(", "),"source-coordinates"));
+  if(mark.query)caption.append(make("span","Suchtext „"+mark.query+"“","source-coordinates"));
+  if(Array.isArray(mark.seed))caption.append(make("span","Startpunkt ("+mark.seed.join(", ")+") px","source-coordinates"));
+ }
+ if(mark.system==="vision"&&primary===mark.system)appendLinkedChecks(caption,mark);
+ figure.append(button,caption);
+ return figure;
+}
+function appendIssues(parent,codes){
+ const list=make("ul",undefined,"source-issues");
+ for(const code of new Set(codes)){
+  const message=data.issue_labels?.[code]||"Prüfhinweis · "+code;
+  list.append(make("li",message));
+ }
+ if(list.childElementCount)parent.append(list);
+}
+function appendCountOverlaps(parent,marks){
+ const boxes=marks.filter(m=>m.isBox&&m.role==="item");
+ for(let i=0;i<boxes.length;i++){
+  const a=boxes[i],[[ax,ay],,[aX,aY]]=a.coords;
+  for(const b of boxes.slice(i+1)){
+   const [[bx,by],,[bX,bY]]=b.coords;
+   const overlap=Math.max(0,Math.min(aX,bX)-Math.max(ax,bx))*Math.max(0,Math.min(aY,bY)-Math.max(ay,by));
+   if(!overlap)continue;
+   const union=(aX-ax)*(aY-ay)+(bX-bx)*(bY-by)-overlap;
+   const percent=(100*overlap/union).toLocaleString("de-DE",{maximumFractionDigits:1});
+   parent.append(make("p","Zählrahmen "+a.number+" und "+b.number+" überlappen auf "+percent+" % ihrer Vereinigungsfläche.","overlap"));
+  }
+ }
+}
+function warningFor(r){
+ if(!engineeringReview(r))return null;
+ const note=make("section",undefined,"engineering");note.append(make("h2","Tragwerksnachweis fehlt"),
+ make("p","Die Zeichnung zeigt den Bestand. Für einen Eingriff muss eine qualifizierte Tragwerksplanung unter anderem Lastabtragung, Aussteifung und Anschlüsse prüfen. Aus der Modellantwort lässt sich keine Umbaufreigabe ableiten."));
+ return note;
+}
+function evidenceBlock(r,key,marks){
+ const card=make("div",undefined,"evidence"),claims=Array.isArray(r.claims)?r.claims:[];
+ const markMap=new Map(marks.map(m=>[m.id,m]));
+ const linked=c=>Array.isArray(c.evidence_ids)?c.evidence_ids.filter(id=>markMap.has(id)):[];
+ const complete=c=>c.complete===true&&linked(c).length>0&&linked(c).length===c.evidence_ids.length;
+ const all=marks.length>0&&claims.length>0&&claims.every(complete)&&r.evidence_state==="model_cited"&&["generated","answered","complete"].includes(r.status);
+ const status=!marks.length?"Visueller Nachweis fehlt":key==="reader"?"Fundstellen des Readers":all?"Modell nennt Fundstellen":r.evidence_state==="clarification"?"Fundstellen zur Rückfrage":r.evidence_state==="unavailable"?"Fundstellen zur Auskunftsgrenze":"Visueller Nachweis unvollständig";
+ card.dataset.state=all?"cited":marks.length?"partial":"missing";card.classList.toggle("missing",!all);card.append(make("h2",status));
+ if(!marks.length)card.append(make("p",r.evidence?.length?"Die gelieferten Koordinaten lassen sich dem Originalblatt nicht sicher zuordnen.":r.evidence_state==="clarification"?"Das Modell bittet um Klärung und nennt keine prüfbare Fundstelle.":r.status==="error"?"Für diesen Aufruf liegt keine verwertbare Modellausgabe mit Fundstelle vor.":"Die Antwort enthält keine darstellbare Quellenmarkierung. Ihre Lage auf dem Blatt bleibt unbelegt."));
+ else card.append(make("p",key==="reader"?"Separater Reader-Aufruf. Die Nummern zeigen seine Fundstellen.":"Orange Nummern zeigen die vom Modell angegebenen Stellen. Prüfe, ob die Zeichnung die Aussage dort stützt."));
+ const linkedIssues=new Set(claims.flatMap(c=>(c.issues||[]).map(i=>c.id+":"+i)));
+ appendIssues(card,(r.evidence_issues||[]).filter(issue=>!linkedIssues.has(issue)).map(issue=>String(issue).split(":").pop()));
+ const used=new Set();
+ for(const c of claims){const item=make("div",undefined,"claim");item.append(make("p",String(c.text||"Aussage ohne Text"),"loc"));
+  if(c.kind==="count")appendCountOverlaps(item,linked(c).map(id=>markMap.get(id)));
+  for(const id of linked(c)){used.add(id);item.append(sourceCrop(markMap.get(id),marks));}
+  appendIssues(item,c.issues||[]);
+  if(!complete(c)&&!c.issues?.length)item.append(make("p","Diese Aussage ist visuell unvollständig belegt.","warn"));card.append(item);
+ }
+ const rest=marks.filter(m=>!used.has(m.id));if(rest.length){if(claims.length)card.append(make("p","Weitere Fundstellen ohne zugeordnete Aussage"));for(const m of rest)card.append(sourceCrop(m,marks));}
+ return card;
+}
+const searchStates={one_hit:"Ein Schriftzug gefunden",multiple_hits:"Mehrere passende Schriftzüge",no_hit:"Kein passender Schriftzug gefunden",incomplete:"Suche unvollständig",reader_error:"Technischer Fehler bei der Suche"};
+const contourStates={candidate:"Geschlossene Kontur als Vorschlag",room_boundary_unverified:"Raumgrenze konnte nicht bestätigt werden",no_enclosing_contour:"Keine den Startpunkt einschließende Kontur",ambiguous:"Mehrere plausible Konturen am Startpunkt"};
+function sharedContourNotes(marks){
+ // The extraction assigns region IDs per sheet and algorithm. Other methods can reuse the same integer.
+ const groups=new Map();
+ for(const m of marks){
+  if(m.regionId===undefined||m.regionId===null||!m.origin)continue;
+  const key=JSON.stringify([m.origin,m.regionId]);
+  if(!groups.has(key))groups.set(key,[]);
+  groups.get(key).push(m);
+ }
+ return [...groups.values()].filter(g=>g.length>1).map(g=>({
+  sourceIds:new Set(g.flatMap(m=>m.modelSourceIds||[])),
+  text:g.map(sourceNumber).join(" und ")+" verweisen auf die gleiche Kontur im Blatt."
+ }));
+}
+function appendLinkedChecks(caption,modelMark){
+ const qid=current().id,group=make("div",undefined,"paired-sources");
+ for(const search of data.independent[qid]?.searches||[]){
+  if(search.model_source_ids?.includes(modelMark.id))group.append(make("p","Textsuche „"+search.query+"“ · "+(searchStates[search.status]||search.status)));
+ }
+ for(const attempt of data.contours?.[qid]?.attempts||[]){
+  if(attempt.model_source_ids.includes(modelMark.id))group.append(make("p",(attempt.method||"Geometrievergleich")+" · "+(contourStates[attempt.status]||attempt.status)));
+ }
+ for(const note of sharedContourNotes(contours))if(note.sourceIds.has(modelMark.id))group.append(make("p",note.text,"shared-contour"));
+ for(const m of [...comparison,...contours]){
+  if(!m.modelSourceIds?.includes(modelMark.id))continue;
+  const alignment=m.alignment?.[modelMark.id];
+  let label=sourceNumber(m)+(m.system==="independent"?" · OCR":" · Kontur");
+  if(typeof alignment?.ocr_center_inside_model_box==="boolean"&&Number.isFinite(alignment.ocr_center_distance_to_model_box_px)){
+   label+=alignment.ocr_center_inside_model_box?" · Textmitte im Rahmen":" · Textmitte "+alignment.ocr_center_distance_to_model_box_px.toLocaleString("de-DE",{maximumFractionDigits:1})+" px außerhalb";
+  }
+  const link=make("button",label);link.title="Werkzeugfundstelle mit Modellrahmen im Plan ansehen";
+  link.dataset.comparison=m.id;
+  link.onclick=()=>{
+   const independent=m.system==="independent",panel=$(independent?"independent":"contours");
+   const toggle=panel.querySelector("button");
+   if(toggle.getAttribute("aria-expanded")==="false")toggle.click();
+   if(activeSystem!==primary){activeMarks=evidenceFor(primary,data.systems[primary].rows[qid],sheets.get(current().sheet_id));activeSystem=primary;}
+   focusMark(m,independent?comparison:contours);
+  };
+  group.append(link);
+ }
+ if(group.childElementCount)caption.append(group);
+}
+function comparisonChecks(list,rec,kind){
+ if(kind==="independent"){
+  list.append(make("p",rec.method+". Blau zeigt unabhängige Schriftzugtreffer. Ein Treffer kann zu mehreren Objekten mit gleichem Namen passen."));
+  for(const search of rec.searches||[]){
+   const ids=search.model_source_ids||[];
+   list.append(make("p","„"+search.query+"“ · "+(searchStates[search.status]||search.status)+(ids.length?" · Modellfundstelle "+ids.join(", "):"")));
+  }
+  if(rec.searches?.length===0)list.append(make("p","Die Modellquellen enthalten keinen für diese Suche geeigneten Schriftzug."));
+ }else{
+  list.append(make("p",rec.method+". Violett zeigt vorgeschlagene Konturen am Startpunkt. Prüfe, welchen Raum sie tatsächlich umfassen."));
+  for(const note of sharedContourNotes(contours))list.append(make("p",note.text,"shared-contour"));
+  for(const a of rec.attempts||[]){
+   const detail=[a.method,a.model_source_ids?.join(", "),Array.isArray(a.seed_px)?"Startpunkt ("+a.seed_px.join(", ")+") px":"",contourStates[a.status]||a.status].filter(Boolean);
+   list.append(make("p",detail.join(" · ")));
+  }
+  if(!rec.evidence.length)list.append(make("p",rec.attempts?.length?"Die Suche lieferte keine darstellbare Kontur.":"Keine geeignete Modellfundstelle für einen Startpunkt."));
+ }
+}
+function arithmeticCheck(key){
+ const rec=key==="vision"&&primary===data.primary&&data.arithmetic?.[current().id];
+ if(!rec||!rec.steps?.length)return null;
+ const panel=make("section",undefined,"arithmetic"),steps=make("ol");
+ panel.append(make("h2","Rechenkontrolle aus Modellangaben"),make("p",rec.assumption));
+ for(const step of rec.steps)steps.append(make("li",step));panel.append(steps);
+ if(rec.model_source_ids?.length){
+  const marks=evidenceFor(key,data.systems[key].rows[current().id],sheets.get(current().sheet_id));
+  panel.append(make("p","Verwendete Modellfundstellen"));
+  for(const id of rec.model_source_ids){
+   const m=marks.find(source=>source.id===id);
+   if(m)panel.append(sourceButton(m,marks));
+  }
+ }
+ return panel;
+}
+function showComparison(kind){
+ const isText=kind==="independent",id=isText?"independent":"contours",el=$(id),rec=data[id]?.[current().id];
+ const available=rec&&(primary===data.primary||isText&&!rec.searches);
+ el.replaceChildren();el.hidden=!available;
+ const marks=available?evidenceFor(kind,{response:{...rec,source_sha256:rec.sheet_sha256}},sheets.get(current().sheet_id)):[];
+ if(isText){comparison=marks;compareVisible=false;}else{contours=marks;contoursVisible=false;}
+ if(!available)return;
+ const title=isText?"Unabhängiger Schriftzugvergleich":"Geometrievergleich";
+ const toggle=make("button",title+" ("+marks.length+")"),list=make("div");
+ toggle.setAttribute("aria-expanded","false");list.hidden=true;
+ el.append(toggle,list);
+ toggle.onclick=()=>{
+  const visible=list.hidden;
+  if(visible&&!list.childElementCount){
+   comparisonChecks(list,rec,kind);
+   marks.forEach(m=>list.append(sourceCrop(m,marks)));
+   const details=make("details");details.append(make("summary","Methode und Originalkoordinaten"));
+   details.append(make("pre",JSON.stringify(rec,null,2)));list.append(details);
+  }
+  if(isText)compareVisible=visible;else contoursVisible=visible;
+  list.hidden=!visible;toggle.setAttribute("aria-expanded",String(visible));drawMarks();
+ };
+}
+function result(panel,key){
+ panel.replaceChildren();const rec=data.systems[key].rows[current().id],r=rec.response,s=sheets.get(current().sheet_id);
+ const block=make("section",undefined,"answer");block.append(make("p",key!=="reader"?(data.systems[key].label||"Antwort des Bildmodells"):"Antwort des Vercel-Readers","system"));
+ const warning=warningFor(r);if(warning)block.append(warning);
+ let parts=[];
+ if(typeof r.answer==="string"&&r.answer.trim())parts.push(r.answer);
+ else if(r.value!==undefined&&r.value!==null)parts.push(format(r.value)+(r.unit?" "+r.unit:""));
+ if(r.reason&&typeof r.reason==="string"&&!parts.includes(r.reason))parts.push(r.reason);
+ if(r.calculation&&typeof r.calculation==="string"&&!parts.includes(r.calculation))parts.push(r.calculation);
+ if(!parts.length&&r.error)parts.push(typeof r.error==="object"&&typeof r.error.error==="string"?r.error.error:format(r.error));
+ if(!parts.length)parts.push("Keine Antwort im Systemergebnis.");
+ parts.forEach((p,i)=>block.append(make("p",p,i?"reason":"verbatim")));
+ const marks=evidenceFor(key,rec,s);
+ if(key===primary)block.append(openingComparison(key,r,marks));
+ const arithmetic=arithmeticCheck(key);if(arithmetic)block.append(arithmetic);
+ if(r.answer_origin==="raw_fallback"||r.answer_origin==="claim_text_fallback")block.append(make("p",r.answer_origin==="raw_fallback"?"Die strukturierte Antwort fehlte. Angezeigt ist der rohe Modelltext.":"Die strukturierte Antwort fehlte. Angezeigt sind die vom Modell ausgegebenen Aussagen.","status warn"));
+ const status=[r.status==="truncated"?"Ausgabe abgeschnitten":r.status==="empty"?"Leere Ausgabe":r.status,r.reason_code,rec.http_status||r.http_status?("HTTP "+(rec.http_status||r.http_status)):null,Array.isArray(r.image_supplied_px)?"Modellbild "+r.image_supplied_px.join(" × ")+" px":null].filter(Boolean).join(" · ");if(status)block.append(make("p",status,"status"));
+ block.append(evidenceBlock(r,key,marks));
+ if(key===primary&&marks.length){
+  const d=make("details");d.className="region-review";d.append(make("summary","Einzelne Fundstellen als falsch markieren"));
+  for(const m of marks){
+   const label=make("label"),check=make("input");check.type="checkbox";check.dataset.fault=m.id;check.checked=row().wrong_regions.includes(m.id);
+   check.onchange=()=>{row().wrong_regions=check.checked?[...new Set([...row().wrong_regions,m.id])]:row().wrong_regions.filter(id=>id!==m.id);save();};
+   label.style.display="block";label.append(check,document.createTextNode(" "+m.number+" · "+m.label));d.append(label);
+  }block.append(d);
+ }
+ const raw=make("details");raw.append(make("summary","Originalausgabe und Laufdetails"));const info=make("pre");info.textContent=JSON.stringify({system:data.systems[key].system_id,...rec},null,2);raw.append(info);block.append(raw);panel.append(block);
+ if(key===primary){activeMarks=marks;activeSystem=key;highlight=null;drawMarks();}
+}
+function render(){
+ const q=current(),sheet=sheets.get(q.sheet_id),changed=selectedSheet!==sheet.id;
+ if(changed){$("drawing").src=sheet.image;$("drawing").alt=sheet.title;selectedSheet=sheet.id;}
+ $("sheet-title").textContent=sheet.title;$("sheet-info").textContent=sheet.id+" · "+sheet.location+" · "+sheet.width+" × "+sheet.height+" px";
+ $("source").href=sheet.url;$("sheets").value=sheet.id;$("jump").replaceChildren();
+ questions.forEach((other,i)=>{if(other.sheet_id===sheet.id)$("jump").add(new Option(other.id+" · "+other.lang.toUpperCase(),String(i)));});$("jump").value=String(index);
+ $("meta").textContent=q.id+" / "+questions.length+" · "+(q.lang==="de"?"Deutsch":"English");$("question").textContent=q.question;$("question").lang=q.lang;
+ $("context").hidden=!q.context;$("context").textContent=q.context?"Vorherige Auswahl · "+q.context.selection_text:"";
+ $("overlay").setAttribute("viewBox","0 0 "+sheet.width+" "+sheet.height);zoom=1;resize();$("stage").scrollTo(0,0);
+ showComparison("independent");showComparison("contour");result($("primary"),primary);const secondary=primary!=="reader"&&data.systems.reader;
+ $("other").hidden=!secondary;$("other").open=false;if(secondary)result($("secondary"),"reader");else $("secondary").replaceChildren();
+ $("note").value=row().note;$("source-grade").querySelector('[value="supports"]').disabled=!activeMarks.length||engineeringReview(data.systems[primary].rows[q.id].response);$("source-grade").value=row().evidence_grade;$("previous-grade").hidden=!row().earlier_evidence_grade;$("prev").disabled=index===0;$("next").disabled=index===questions.length-1;progress();
+ $("description-grade").value=row().description_grade||"";
+}
+function preparePrint(){
+ const el=$("printout"),q=current(),s=sheets.get(q.sheet_id),rec=data.systems[primary].rows[q.id],marks=evidenceFor(primary,rec,s);
+ const svg=svgNode("svg",{viewBox:"0 0 "+s.width+" "+s.height,role:"img","aria-label":s.title});
+ svg.append(svgNode("image",{x:0,y:0,width:s.width,height:s.height,href:s.image}));
+ appendMarks(svg,[...marks,...(compareVisible?comparison:[]),...(contoursVisible?contours:[])],s,Math.max(s.width/680,s.height/500));
+ const figure=make("figure");figure.append(svg,make("figcaption",s.id+" · "+s.title+" · "+s.width+" × "+s.height+" px"));
+ el.replaceChildren(make("p","PlanProof · "+q.id+" · "+data.systems[primary].system_id,"meta"),make("h1",q.question),figure);
+ if(q.context)el.append(make("p",$("context").textContent));
+ const warning=warningFor(rec.response);if(warning)el.append(warning);
+ el.append(make("h2","Modellantwort im Original"));for(const p of $("primary").querySelectorAll(".verbatim,.reason"))el.append(make("p",p.textContent));
+ el.append(openingComparison(primary,rec.response,marks,true));
+ const arithmetic=arithmeticCheck(primary);if(arithmetic)el.append(arithmetic);
+ el.append(evidenceBlock(rec.response,primary,marks));
+ if(compareVisible){el.append(make("h2","Unabhängiger Schriftzugvergleich"));comparisonChecks(el,data.independent[q.id],"independent");comparison.forEach(m=>el.append(make("p",sourceNumber(m)+" · "+m.label)));}
+ if(contoursVisible){el.append(make("h2","Geometrievergleich"));comparisonChecks(el,data.contours[q.id],"contour");contours.forEach(m=>el.append(make("p",sourceNumber(m)+" · "+m.label)));}
+ el.append(make("p","Originalblatt · "+s.url+"\nSHA-256 · "+s.sha256+"\nAntwortstand · "+reviewId()+"\nPrüfstand · "+validationId(),"meta"));
+}
+$("print").onclick=()=>window.print();
+window.addEventListener("beforeprint",preparePrint);
+window.addEventListener("afterprint",()=>$("printout").replaceChildren());
+function go(i){if(i<0||i>=questions.length||i===index)return;index=i;alertUser("");render();save();
+ if(/^#Q\d+$/.test(location.hash))history.replaceState(null,"","#"+current().id);
+ const title=$("question").getBoundingClientRect(),entry=document.querySelector("#primary .opening-comparison").getBoundingClientRect();
+ if(title.top<0||entry.top>innerHeight*.7)$("card").scrollIntoView({block:"start"});}
+$("prev").onclick=()=>go(index-1);$("next").onclick=()=>go(index+1);$("sheets").onchange=e=>go(questions.findIndex(q=>q.sheet_id===e.target.value));$("jump").onchange=e=>go(Number(e.target.value));
+$("open").onclick=()=>{for(let step=1;step<=questions.length;step++){const n=(index+step)%questions.length;if(!state.rows[questions[n].id]?.grade){go(n);break;}}};
+$("plus").onclick=()=>setZoom(zoom*1.6);$("minus").onclick=()=>setZoom(zoom/1.6);$("fit").onclick=()=>setZoom(1);
+$("restore-marks").onclick=()=>{result($("primary"),primary);setZoom(1);};
+$("run").onchange=e=>{save();primary=e.target.value;alertUser("");loadState();render();};
+$("source-grade").onchange=e=>{if(e.target.selectedOptions[0]?.disabled){e.target.value=row().evidence_grade;return;}row().evidence_grade=e.target.value;save();};
+$("description-grade").onchange=e=>{row().description_grade=e.target.value;save();};
+$("drawing").ondblclick=e=>{const b=e.target.getBoundingClientRect();setZoom(zoom*2,[(e.clientX-b.left)/b.width,(e.clientY-b.top)/b.height]);};
+new ResizeObserver(resize).observe($("stage"));
+let swipe=null;
+document.querySelector(".workspace").addEventListener("touchstart",e=>{swipe=null;if(e.touches.length!==1||e.target.closest("button,input,textarea,select,summary,a")||(e.target.closest(".stage")&&zoom>1))return;swipe=[e.touches[0].clientX,e.touches[0].clientY];},{passive:true});
+document.querySelector(".workspace").addEventListener("touchend",e=>{if(!swipe)return;const touch=e.changedTouches[0],dx=touch.clientX-swipe[0],dy=touch.clientY-swipe[1];swipe=null;if(Math.abs(dx)>75&&Math.abs(dy)<Math.abs(dx)/2.4)go(index+(dx<0?1:-1));},{passive:true});
+document.querySelector(".workspace").addEventListener("touchcancel",()=>{swipe=null;});
+document.addEventListener("keydown",e=>{if(e.target.closest("input,textarea,select,button,a,summary,pre,.stage")||e.altKey||e.ctrlKey||e.metaKey)return;if(e.key==="ArrowRight"||e.key==="ArrowLeft"){e.preventDefault();go(index+(e.key==="ArrowRight"?1:-1));}});
+$("grades").addEventListener("click",e=>{const b=e.target.closest("[data-grade]");if(!b)return;row().grade=b.dataset.grade;progress();save();});
+$("note").oninput=e=>{row().note=e.target.value;save();};
+$("export").onclick=()=>{
+ const payload={format:"PlanProof-Direktpruefung-v1",review_sha256:reviewId(),validation_sha256:validationId(),packet_sha256:data.packet,system_id:data.systems[primary].system_id,
+   exported_at:new Date().toISOString(),rows:questions.map(q=>({id:q.id,sheet_id:q.sheet_id,question:q.question,answer:data.systems[primary].rows[q.id].response,grade:state.rows[q.id]?.grade||null,evidence_grade:state.rows[q.id]?.evidence_grade||"",description_grade:state.rows[q.id]?.description_grade||"",earlier_evidence_grade:state.rows[q.id]?.earlier_evidence_grade||"",wrong_regions:state.rows[q.id]?.wrong_regions||[],note:state.rows[q.id]?.note||""}))};
+ const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:"application/json"}));const link=make("a");link.href=url;link.download="PlanProof-Antwortpruefung-"+reviewId().slice(0,8)+"-"+new Date().toISOString().replace(/[:.]/g,"-")+".json";link.click();setTimeout(()=>URL.revokeObjectURL(url),2000);alertUser("Bewertungen exportiert.");
+};
+function unchangedModelOutput(imported,actual){
+ if(!imported||typeof imported!=="object"||Array.isArray(imported))return false;
+ function source(r){
+  const {evidence_state,evidence_issues,claims,...fields}=r;
+  if(Array.isArray(claims))fields.claims=claims.map(c=>{const {issues,complete,...claim}=c;return claim;});
+  return fields;
+ }
+ const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
+ return JSON.stringify(canonical(source(imported)))===JSON.stringify(canonical(source(actual)));
+}
+$("import").onchange=async e=>{try{
+ const file=e.target.files[0];if(!file)return;const v=JSON.parse(await file.text());if(v.format!=="PlanProof-Direktpruefung-v1"||v.review_sha256!==reviewId()||v.packet_sha256!==data.packet||v.system_id!==data.systems[primary].system_id)throw Error("Die Datei gehört zu einem anderen Antwortstand.");
+ if(!Array.isArray(v.rows)||v.rows.length!==questions.length||new Set(v.rows.map(r=>r.id)).size!==questions.length||v.rows.some(r=>!questions.some(q=>q.id===r.id)))throw Error("Der Fragensatz ist unvollständig.");
+ const importedValidation=v.validation_sha256??reviewId();
+ if(![reviewId(),validationId()].includes(importedValidation)&&(!/^[0-9a-f]{64}$/.test(importedValidation)||!v.rows.every(r=>unchangedModelOutput(r.answer,data.systems[primary].rows[r.id].response))))throw Error("Die Modellantworten des importierten Prüfstands unterscheiden sich.");
+ const prior=importedValidation!==validationId();
+ const imported=sanitizeRows(Object.fromEntries(v.rows.map(r=>[r.id,{grade:r.grade,note:r.note,evidence_grade:r.evidence_grade,description_grade:r.description_grade,earlier_evidence_grade:r.earlier_evidence_grade,wrong_regions:r.wrong_regions}])),prior);
+ if(Object.values(state.rows).some(r=>r.grade||r.note||r.evidence_grade||r.description_grade||r.wrong_regions.length)&&!confirm("Vorhandenen Zwischenstand durch die importierten Bewertungen ersetzen?"))return;
+ state.rows=imported;render();save();alertUser("Bewertungen importiert.");
+ }catch(err){alertUser(err.message,true);}finally{e.target.value="";}};
+loadState();
+const requested=questions.findIndex(q=>"#"+q.id===location.hash);
+if(requested>=0)index=requested;
+render();
+window.addEventListener("hashchange",()=>{const i=questions.findIndex(q=>"#"+q.id===location.hash);if(i>=0)go(i);});
+</script></html>

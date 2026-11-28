@@ -1,0 +1,489 @@
+{
+  "closed_evaluator_reports_sha256": {
+    "first": "a422f3b055cd18dd5789d2be6c30efe112aa38ed5fb5a5dfa1587cf3c7b41c95",
+    "second": "b5b32155b30566cf1a9d7a8f3b1fe6e3ecac724b10d5af5df5d985f444f9bd3b",
+    "third": "0a8e1c61686c75b6fb0a8f7988a11bf8bba111a7b71cfb4f5418feb349dd84d7",
+    "third_without_text": "6da1873191579d377b8658eda4804cff20e8c961f7c2c9b3ccae47d2ba2e6e29"
+  },
+  "distinct_fresh_groups": 288,
+  "first_96": {
+    "closed_input_sha256": "92b278197c8c694bb57696b603e678df12241e790665ad3a8fcf644a6479a64d",
+    "closed_predictions_sha256": "b67530c3dfcb7b50e1f4e9f3841b021d25f37f468506359c846b64c8e4385fc1",
+    "original_rgb": {
+      "accuracy": 1.0,
+      "confusion": {
+        "balcony": {
+          "balcony": 8
+        },
+        "bathroom": {
+          "bathroom": 7
+        },
+        "bedroom": {
+          "bedroom": 15
+        },
+        "door": {
+          "door": 30
+        },
+        "front_door": {
+          "front_door": 4
+        },
+        "kitchen": {
+          "kitchen": 5
+        },
+        "living": {
+          "living": 3
+        },
+        "window": {
+          "window": 24
+        }
+      },
+      "correct": 96,
+      "labels_outside_fit": 0,
+      "macro_recall_on_observed_classes": 1.0,
+      "majority_class_from_train": "window",
+      "majority_correct": 24,
+      "total": 96,
+      "wilson95": [
+        0.9615244121423262,
+        0.9999999999999999
+      ]
+    },
+    "same_rgb_weights_on_grayscale": {
+      "accuracy": 0.25,
+      "changed_labels": 72,
+      "color_only_correct": 72,
+      "confusion": {
+        "balcony": {
+          "kitchen": 1,
+          "storage": 7
+        },
+        "bathroom": {
+          "storage": 7
+        },
+        "bedroom": {
+          "stair": 1,
+          "storage": 14
+        },
+        "door": {
+          "front_door": 30
+        },
+        "front_door": {
+          "door": 4
+        },
+        "kitchen": {
+          "storage": 5
+        },
+        "living": {
+          "living": 1,
+          "stair": 1,
+          "storage": 1
+        },
+        "window": {
+          "door": 1,
+          "window": 23
+        }
+      },
+      "correct": 24,
+      "gray_only_correct": 0,
+      "labels_outside_fit": 0,
+      "macro_recall_on_observed_classes": 0.16145833333333334,
+      "majority_class_from_train": "window",
+      "majority_correct": 24,
+      "total": 96,
+      "wilson95": [
+        0.17413968368934252,
+        0.3450981102394942
+      ]
+    }
+  },
+  "human_reviewed": false,
+  "reference": "Publisher geometry, one region per distinct validation source group in each panel.",
+  "second_96": {
+    "closed_input_sha256": "bb4dee72203004e9c58aafefc167066383c07a8c57cce0e5d8f32714a2491fbb",
+    "closed_predictions_sha256": "da6be06dce95d2c5a57d689315374ac0ddcc69509767cac50d3ab7d4425f93a0",
+    "conditions": {
+      "gray": {
+        "changed_labels": 65,
+        "original": {
+          "accuracy": 0.3125,
+          "correct": 30,
+          "macro_recall": 0.1875,
+          "per_class_correct": {
+            "living": 3,
+            "window": 27
+          },
+          "per_class_counts": {
+            "balcony": 8,
+            "bathroom": 11,
+            "bedroom": 5,
+            "door": 28,
+            "front_door": 4,
+            "kitchen": 7,
+            "living": 6,
+            "window": 27
+          },
+          "total": 96,
+          "wilson95": [
+            0.22850954637750348,
+            0.41091879906912404
+          ]
+        },
+        "paired_gain": 62,
+        "paired_loss": 0,
+        "routed": {
+          "accuracy": 0.9583333333333334,
+          "correct": 92,
+          "macro_recall": 0.9441964285714286,
+          "per_class_correct": {
+            "balcony": 7,
+            "bathroom": 11,
+            "bedroom": 5,
+            "door": 27,
+            "front_door": 4,
+            "kitchen": 5,
+            "living": 6,
+            "window": 27
+          },
+          "per_class_counts": {
+            "balcony": 8,
+            "bathroom": 11,
+            "bedroom": 5,
+            "door": 28,
+            "front_door": 4,
+            "kitchen": 7,
+            "living": 6,
+            "window": 27
+          },
+          "total": 96,
+          "wilson95": [
+            0.8977180853334212,
+            0.9836792924637112
+          ]
+        },
+        "training_majority_window": 27
+      },
+      "neutral": {
+        "changed_labels": 13,
+        "original": {
+          "accuracy": 0.03125,
+          "correct": 3,
+          "macro_recall": 0.0625,
+          "per_class_correct": {
+            "living": 3
+          },
+          "per_class_counts": {
+            "balcony": 8,
+            "bathroom": 11,
+            "bedroom": 5,
+            "door": 28,
+            "front_door": 4,
+            "kitchen": 7,
+            "living": 6,
+            "window": 27
+          },
+          "total": 96,
+          "wilson95": [
+            0.010684070371201462,
+            0.08788679324536756
+          ]
+        },
+        "paired_gain": 1,
+        "paired_loss": 3,
+        "routed": {
+          "accuracy": 0.010416666666666666,
+          "correct": 1,
+          "macro_recall": 0.015625,
+          "per_class_correct": {
+            "balcony": 1
+          },
+          "per_class_counts": {
+            "balcony": 8,
+            "bathroom": 11,
+            "bedroom": 5,
+            "door": 28,
+            "front_door": 4,
+            "kitchen": 7,
+            "living": 6,
+            "window": 27
+          },
+          "total": 96,
+          "wilson95": [
+            0.001841170216816318,
+            0.05666617622715578
+          ]
+        },
+        "training_majority_window": 27
+      },
+      "rgb": {
+        "changed_labels": 0,
+        "original": {
+          "accuracy": 1.0,
+          "correct": 96,
+          "macro_recall": 1.0,
+          "per_class_correct": {
+            "balcony": 8,
+            "bathroom": 11,
+            "bedroom": 5,
+            "door": 28,
+            "front_door": 4,
+            "kitchen": 7,
+            "living": 6,
+            "window": 27
+          },
+          "per_class_counts": {
+            "balcony": 8,
+            "bathroom": 11,
+            "bedroom": 5,
+            "door": 28,
+            "front_door": 4,
+            "kitchen": 7,
+            "living": 6,
+            "window": 27
+          },
+          "total": 96,
+          "wilson95": [
+            0.9615244121423262,
+            0.9999999999999999
+          ]
+        },
+        "paired_gain": 0,
+        "paired_loss": 0,
+        "routed": {
+          "accuracy": 1.0,
+          "correct": 96,
+          "macro_recall": 1.0,
+          "per_class_correct": {
+            "balcony": 8,
+            "bathroom": 11,
+            "bedroom": 5,
+            "door": 28,
+            "front_door": 4,
+            "kitchen": 7,
+            "living": 6,
+            "window": 27
+          },
+          "per_class_counts": {
+            "balcony": 8,
+            "bathroom": 11,
+            "bedroom": 5,
+            "door": 28,
+            "front_door": 4,
+            "kitchen": 7,
+            "living": 6,
+            "window": 27
+          },
+          "total": 96,
+          "wilson95": [
+            0.9615244121423262,
+            0.9999999999999999
+          ]
+        },
+        "training_majority_window": 27
+      }
+    }
+  },
+  "task": "Classify a supplied region on a PlanProof ResPlan rendering.",
+  "third_96_uniform_fill": {
+    "closed": {
+      "cli_sha256": "f27e492d56583991766c0d5037cb27748ace1b460f614b03960299d3a78cb3bf",
+      "cost_eur": 0,
+      "gpu": false,
+      "models": {
+        "gray": "25c5ca4fbf3a7a9f7903b2e1626364aff125dc648282fbd437af2c1ec25a1116",
+        "neutral": "882ad805d13af696bb70adade19ccc0c76e056667a954523efbc2ecd395f6081",
+        "rgb": "b85ce78688e25f607b7ffabe620fd39afa0311af10ae5c574241c70b929e61c7"
+      },
+      "packet_sha256": "5feed65b6d999cebc6838c9aec0887eb269833fa7e871151727bc7a3d7928576",
+      "real_cli_parity": true,
+      "rows": 96,
+      "sha256": "307cb0d50d0e711cb7425871a6cc1a707e1c8c1e04b035d2bcbe11d8200953cd"
+    },
+    "fit_majority_window_correct": 28,
+    "groups": 96,
+    "human_reviewed": false,
+    "models": {
+      "gray": {
+        "correct": 1,
+        "correct_by_class": {
+          "storage": 1
+        },
+        "gains_for_neutral": 55,
+        "losses_for_neutral": 1,
+        "macro_recall": 0.1,
+        "total": 96,
+        "wilson95": [
+          0.001841170216816318,
+          0.05666617622715578
+        ]
+      },
+      "neutral": {
+        "correct": 55,
+        "correct_by_class": {
+          "balcony": 8,
+          "bathroom": 8,
+          "bedroom": 12,
+          "door": 9,
+          "front_door": 4,
+          "kitchen": 2,
+          "living": 1,
+          "window": 11
+        },
+        "gains_for_neutral": 0,
+        "losses_for_neutral": 0,
+        "macro_recall": 0.4799874686716792,
+        "total": 96,
+        "wilson95": [
+          0.473043141244172,
+          0.6671791688599171
+        ]
+      },
+      "rgb": {
+        "correct": 2,
+        "correct_by_class": {
+          "living": 1,
+          "storage": 1
+        },
+        "gains_for_neutral": 54,
+        "losses_for_neutral": 1,
+        "macro_recall": 0.13333333333333333,
+        "total": 96,
+        "wilson95": [
+          0.005731969852430602,
+          0.07280713517783997
+        ]
+      }
+    },
+    "observed": {
+      "balcony": 10,
+      "bathroom": 10,
+      "bedroom": 12,
+      "door": 19,
+      "front_door": 8,
+      "garden": 1,
+      "kitchen": 4,
+      "living": 3,
+      "storage": 1,
+      "window": 28
+    }
+  },
+  "third_96_uniform_fill_text_ablation": {
+    "all": {
+      "changed_predictions": 5,
+      "losses": 2,
+      "n": 96,
+      "wins": 2,
+      "with_text": 55,
+      "without_text": 55
+    },
+    "changed_roi": {
+      "changed_predictions": 5,
+      "losses": 2,
+      "n": 37,
+      "wins": 2,
+      "with_text": 28,
+      "without_text": 28
+    },
+    "class": {
+      "balcony": {
+        "changed_predictions": 3,
+        "losses": 2,
+        "n": 10,
+        "wins": 1,
+        "with_text": 8,
+        "without_text": 7
+      },
+      "bathroom": {
+        "changed_predictions": 0,
+        "losses": 0,
+        "n": 10,
+        "wins": 0,
+        "with_text": 8,
+        "without_text": 8
+      },
+      "bedroom": {
+        "changed_predictions": 0,
+        "losses": 0,
+        "n": 12,
+        "wins": 0,
+        "with_text": 12,
+        "without_text": 12
+      },
+      "door": {
+        "changed_predictions": 0,
+        "losses": 0,
+        "n": 19,
+        "wins": 0,
+        "with_text": 9,
+        "without_text": 9
+      },
+      "front_door": {
+        "changed_predictions": 0,
+        "losses": 0,
+        "n": 8,
+        "wins": 0,
+        "with_text": 4,
+        "without_text": 4
+      },
+      "garden": {
+        "changed_predictions": 0,
+        "losses": 0,
+        "n": 1,
+        "wins": 0,
+        "with_text": 0,
+        "without_text": 0
+      },
+      "kitchen": {
+        "changed_predictions": 1,
+        "losses": 0,
+        "n": 4,
+        "wins": 0,
+        "with_text": 2,
+        "without_text": 2
+      },
+      "living": {
+        "changed_predictions": 1,
+        "losses": 0,
+        "n": 3,
+        "wins": 1,
+        "with_text": 1,
+        "without_text": 2
+      },
+      "storage": {
+        "changed_predictions": 0,
+        "losses": 0,
+        "n": 1,
+        "wins": 0,
+        "with_text": 0,
+        "without_text": 0
+      },
+      "window": {
+        "changed_predictions": 0,
+        "losses": 0,
+        "n": 28,
+        "wins": 0,
+        "with_text": 11,
+        "without_text": 11
+      }
+    },
+    "cost_eur": 0,
+    "human_reviewed": false,
+    "prediction": {
+      "cost_eur": 0,
+      "gpu": false,
+      "input": "29260150db268a769b722f4ed4cdee3fd54c7da8665328668ef421f4cff650c3",
+      "predictions": "1e318e9ad300f3def62d4926965af8edba9ddaf8b0c606b6b0e150abcfbed2ab",
+      "rows": 96,
+      "weight": "882ad805d13af696bb70adade19ccc0c76e056667a954523efbc2ecd395f6081"
+    },
+    "renderer": "95b9cd02a5bb5fa8ca6c85829792aa68f48b516357f2cc98b821ec60b4c18910",
+    "source_reproduced_png": 96,
+    "unchanged_roi": {
+      "changed_predictions": 0,
+      "losses": 0,
+      "n": 59,
+      "wins": 0,
+      "with_text": 27,
+      "without_text": 27
+    }
+  }
+}

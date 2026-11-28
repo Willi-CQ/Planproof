@@ -143,8 +143,13 @@ def test_context_question_is_preserved_and_never_becomes_a_door_count():
         },
         timeout_seconds=2,
     )
-    assert "Read the wing label" in seen[0] and "COUNT_UNIT" not in seen[0]
-    assert "COUNT_UNIT" in seen[1] and "east appartement" not in seen[1]
+    # Independent tile workers may reach the fake specialist in either order.
+    # Assert request purpose and result ordering without relying on scheduling.
+    context_requests = [question for question in seen if "Read the wing label" in question]
+    count_requests = [question for question in seen if "COUNT_UNIT" in question]
+    assert len(context_requests) == len(count_requests) == 1
+    assert "COUNT_UNIT" not in context_requests[0]
+    assert "east appartement" not in count_requests[0]
     assert result["inspections"][0]["advisory"]["citations"]
     assert set(value.count_records) == {"crop-2"}
     assert not value.unresolved_inspections
@@ -179,10 +184,11 @@ def test_broad_context_region_does_not_starve_count_region_and_has_separate_cach
         assert len(result["count_evidence"]["objects_needing_count_coverage"]) == 2
     else:
         assert "objects_needing_count_coverage" not in result["count_evidence"]
-    assert all(
-        "COUNT_UNIT" not in call.args[0]
-        for call in value.specialist_factory.return_value.answer.call_args_list[:1]
-    )
+    requests = [call.args[0] for call in value.specialist_factory.return_value.answer.call_args_list]
+    context_requests = [question for question in requests if "Read the title" in question]
+    count_requests = [question for question in requests if "COUNT_UNIT" in question]
+    assert len(context_requests) == len(count_requests) == 1
+    assert "COUNT_UNIT" not in context_requests[0]
 
 
 def test_legacy_label_inspection_keeps_question_and_does_not_overwrite_inventory():

@@ -69,6 +69,22 @@ def test_answer_requires_actual_specialist_findings_not_attempt_or_review_claim(
     value.algorithm_factory.assert_not_called()
 
 
+def test_missing_inspection_target_has_static_repair_then_requires_actual_inspection():
+    value=orchestrator(
+        response('inspect_regions',{'regions':[{'question':'PRIVATE-SOURCE-QUESTION'}]}),
+        response('inspect_regions',{'regions':[target()]}),
+        response('submit_answer',final('crop-1')),
+    )
+    result=value.run()
+    rejected=result['tool_trace'][0]['result']
+    assert rejected['error_code']=='InspectionBatchValidationError'
+    assert 'exactly one target' in rejected['instruction']
+    assert 'bbox [x0,y0,x1,y1]' in rejected['instruction'] and 'registered room_id' in rejected['instruction']
+    assert 'PRIVATE-SOURCE-QUESTION' not in rejected['instruction']
+    assert result['status']=='ok' and result['answer']['answer']==2
+    assert value.specialist_factory.return_value.answer.call_count==1
+
+
 def test_uncooperative_coordinator_cannot_bypass_gate_with_json_or_tool_call():
     value = orchestrator(
         response("submit_answer", final()), response("submit_answer", final())

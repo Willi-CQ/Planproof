@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import io
 import json
 import math
 import os
+import re
 import time
+import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
 from google.genai import types
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from gemini_transport import (
     ResilientGeminiTransport,
@@ -24,7 +27,7 @@ from gemini_transport import (
     response_candidate,
 )
 from algorithm_jobs import AlgorithmPending
-from agent_profile import CANDIDATE, QUALIFIED, candidate_enabled, tool_schema
+from agent_profile import CANDIDATE, OPEN, QUALIFIED, candidate_enabled, tool_schema
 from native_text import search_lines
 from vector_regions import VectorAreaRequest, locate_regions, measure_regions
 from token_recovery import compact_observations, select_detail_images
@@ -179,12 +182,89 @@ class AgentRequest(BaseModel):
     mode: Literal["auto", "visual_only", "direct"] = "auto"
     allow_gemini: bool = False
     allow_nemotron: bool = False
+    allow_open_model: bool = False
 
 
 class Citation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     image_id: str
     bbox: list[float] = Field(min_length=4, max_length=4)
+
+
+class TextAnswerRequired(ValueError):
+    """Original transcription strings preserve significant zeros and punctuation."""
+
+
+class TextEvidenceRequired(ValueError):
+    """An opt-in literal-copy reference failed its source/scope contract."""
+
+
+TEXT_EVIDENCE_REPAIR = (
+    'Call inspect_regions to obtain an issued text_evidence_id for one unambiguous '
+    'source observation inside the explicitly requested region with its declared coordinate frame '
+    '(normalized 0..1000 or original page pixels). Image IDs such as crop-1 cannot '
+    'substitute for an issued text_evidence_id. Use answer=null and unit="text" '
+    'to copy that original string exactly; do not retype or normalize it. Otherwise abstain.'
+)
+
+
+def open_text_evidence_enabled(open_model):
+    if not open_model:
+        return False
+    value = os.getenv('PLANPROOF_OPEN_TEXT_EVIDENCE', 'false').strip().lower()
+    if value not in ('true', 'false'):
+        raise ValueError('PLANPROOF_OPEN_TEXT_EVIDENCE must be true or false')
+    return value == 'true'
+
+
+def requested_text_region(question, width, height):
+    """Only explicit bounded region requests; never infer named-room membership."""
+    forms = (
+        r'read (?:the )?(?:room number|number|text) in (?:page )?region ',
+        r'lies (?:die raumnummer|die nummer|den text) im bereich ',
+        r'lis (?:le numéro de pièce|le numéro|le texte) dans la région ',
+        r'lue (?:huoneen numero|numero|teksti) alueelta ',
+    )
+    text = ' '.join(question.strip().split())
+    pattern = '(?:' + '|'.join(forms) + r')(\[[^\[\]]+\]) \((normalized 0\.\.1000|original page pixels)\)[?.]?'
+    match = re.fullmatch(pattern, text, re.I)
+    if match is None:
+        # Reuse the stricter declared page-region grammar when applicable.
+        from scene_intent import region_request
+        parsed = region_request(question)
+        bounds = parsed[1] if parsed is not None else None
+        frame = 'normalized 0..1000'
+    else:
+        try:
+            bounds = json.loads(match[1])
+        except (ValueError, RecursionError):
+            return None
+        frame = match[2].lower()
+    extent = [1000, 1000] if frame == 'normalized 0..1000' else [width, height]
+    if (not isinstance(bounds, list) or len(bounds) != 4
+            or not all(type(v) in (int, float) and math.isfinite(v) for v in bounds)
+            or not 0 <= bounds[0] < bounds[2] <= extent[0]
+            or not 0 <= bounds[1] < bounds[3] <= extent[1]):
+        return None
+    if frame == 'original page pixels':
+        return bounds
+    return [v * (width if i % 2 == 0 else height) / 1000 for i, v in enumerate(bounds)]
+
+
+AREA_MEASUREMENT_REPAIR=(
+    'Area answers require a successful measurement tool and measurement_id. '
+    'Call calculate_area with cited source readings, then submit its returned '
+    'measurement_id and exact value/unit. Never invent an ID; abstain if the source is insufficient.'
+)
+INSPECTION_BATCH_REPAIR=(
+    'Each inspect_regions item needs a non-empty question and exactly one target: '
+    'bbox [x0,y0,x1,y1] in original-page normalized 0..1000 coordinates, or a registered room_id. '
+    'Supply one target, never both. Correct other field types or abstain; do not guess room IDs.'
+)
+
+
+class AreaMeasurementRequired(ValueError):
+    """An area answer skipped its source-bound calculation receipt."""
 
 
 class FinalAnswer(BaseModel):
@@ -197,6 +277,10 @@ class FinalAnswer(BaseModel):
     coverage: str = Field(min_length=1, max_length=2000)
     uncertainties: list[str] = Field(max_length=20)
     measurement_id: str | None = Field(default=None, max_length=40)
+    text_evidence_id: str | None = Field(
+        default=None, min_length=1, max_length=40,
+        description='Opt-in issued text observation ID. With unit=text and answer=null the host copies its original string exactly.',
+    )
     count_basis: CountBasis | None = None
     clarification_question: str | None = Field(default=None, max_length=300)
     briefing: list[BriefingStatement] = Field(default_factory=list, max_length=8)
@@ -231,13 +315,16 @@ def declaration(name, description, properties, required=()):
     )
 
 
-def declarations(mode, allow_nemotron, *, orchestrated=False, native_text=False, native_vectors=False, accuracy_candidate=None):
+def declarations(mode, allow_nemotron, *, orchestrated=False, native_text=False, native_vectors=False, accuracy_candidate=None, text_evidence=False):
     accuracy_candidate = candidate_enabled() if accuracy_candidate is None else accuracy_candidate
+    answer_schema = tool_schema(FinalAnswer, accuracy_candidate)
+    if not text_evidence:
+        answer_schema['properties'].pop('text_evidence_id', None)
     result = [
         types.FunctionDeclaration(
             name="submit_answer",
             description="Submit the final source-grounded answer or abstain.",
-            parameters_json_schema=tool_schema(FinalAnswer, accuracy_candidate),
+            parameters_json_schema=answer_schema,
         )
     ]
     if mode == "direct":
@@ -468,6 +555,10 @@ class DrawingAgent:
         inspection_policy=None,
     ):
         self.page, self.request, self.transport = page, request, transport
+        self.open_model = getattr(transport,'is_local',False) is True
+        self.text_evidence_enabled = open_text_evidence_enabled(self.open_model)
+        self.text_evidence = {}
+        self.text_evidence_nonce = uuid.uuid4().hex[:16] if self.text_evidence_enabled else None
         self.algorithm_factory, self.specialist_factory = (
             algorithm_factory,
             specialist_factory,
@@ -522,6 +613,7 @@ class DrawingAgent:
                 accuracy_candidate=self.accuracy_candidate,
                 native_text=bool(getattr(page, "text_lines", ())),
                 native_vectors=bool(getattr(page, "vector_regions", ())),
+                text_evidence=self.text_evidence_enabled,
             )
         }
         self.image_config = {"max_edge": 2048, "max_pages": 12, "pdf_dpi": 144}
@@ -595,13 +687,16 @@ class DrawingAgent:
     def tool_budget_used(self):
         # Argument repair did not perform evidence work. Still bound malformed
         # attempts by an absolute cap and the existing turn/deadline limits.
-        productive = sum(
-            row.get("result", {}).get("error_code")
-            not in {"ValueError", "ValidationError"}
-            and not row.get("automatic_delivery")
-            for row in self.tool_log
-        )
-        return 12 if len(self.tool_log) >= 18 else productive
+        productive = [row for row in self.tool_log
+                      if row.get("result", {}).get("error_code") not in {"ValueError", "ValidationError"}
+                      and not row.get("automatic_delivery")]
+        # Allow six successful native lookups without crowding out the actual
+        # measurement. Extra lookups count normally; raster/repair limits stay
+        # unchanged, and visual/provider/turn/deadline limits still apply.
+        locator_allowance = min(6, sum(row.get("name") in {"read_text", "get_vector_regions"}
+                                       and not row.get("result", {}).get("error_code")
+                                       for row in productive))
+        return 12 if len(self.tool_log) >= 18 + locator_allowance else len(productive) - locator_allowance
 
     def count_inventory(self):
         if not self.accuracy_candidate:
@@ -683,9 +778,11 @@ class DrawingAgent:
             ],
         }
 
-    def record_inspection(self, result, *, counting=True):
+    def record_inspection(self, result, *, counting=True, image_ids=None, text_reading=True):
         if result.get("status") == "ok" and isinstance(result.get("result"), dict):
             advisory = result["result"]
+            if text_reading:
+                self.register_text_evidence(result, image_ids=image_ids)
             if self.count_unit and counting:
                 ids = {c["image_id"] for c in advisory.get("citations", [])}
                 for image_id in ids & self.images.keys():
@@ -705,6 +802,112 @@ class DrawingAgent:
                 for c in result["result"].get("citations", [])
                 if c.get("image_id") in self.images and c["image_id"] != "overview"
             )
+
+    def text_image_identity(self, image_id):
+        image = self.images[image_id]
+        payload = {'data_url': image.data_url, 'metadata': image.metadata,
+                   'page_sha256': self.page.raster_sha256}
+        return hashlib.sha256(json.dumps(payload, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+    def register_text_evidence(self, result, *, image_ids=None):
+        """Preserve one source-bound specialist proposal, not certified printed text."""
+        if not self.text_evidence_enabled or str(self.request.unit or '').lower() != 'text':
+            return
+        if requested_text_region(self.request.question, self.page.width, self.page.height) is None:
+            return
+        advisory = result['result']
+        # VisualSpecialist's real observation contract is distinct from the
+        # coordinator answer contract. In particular its review verdict may be
+        # uncertain while the original visible observation has status=observed.
+        if (advisory.get('status') != 'observed' or not isinstance(advisory.get('answer'), str)
+                or not advisory['answer'] or len(advisory['answer']) > 4000
+                or advisory.get('unit') not in (None, 'text')
+                or advisory.get('verdict') not in ('supported', 'uncertain')
+                or not isinstance(advisory.get('findings'), list)
+                or not 1 <= len(advisory['findings']) <= 40
+                or not all(isinstance(finding, str) for finding in advisory['findings'])
+                or advisory.get('objects', []) != []
+                or not isinstance(advisory.get('citations'), list) or len(advisory['citations']) != 1
+                or not isinstance(image_ids, list)):
+            return
+        # The declared room-number request narrows the string's type, but never
+        # extracts a number from prose or changes significant punctuation/zeros.
+        # Generic text remains a fallible specialist proposal under the existing
+        # explicit region/ambiguity/identity guards; prose can itself be printed.
+        if re.search(r'room number|raumnummer|numéro de pièce|huoneen numero', self.request.question, re.I):
+            identifier = r'[a-z]?\d+(?:[.-]\d+)*[a-z]?'
+            if len(advisory['answer']) > 80 or not re.fullmatch(
+                r'[ \t]*(?:' + identifier + '|"' + identifier + r'")[ \t]*', advisory['answer'], re.I
+            ):
+                return
+        # Revalidate bounds and recompute transformations from the current images;
+        # never trust a provider's claimed canonical box or image identity.
+        try:
+            validate_citations(advisory['citations'], list(self.images.values()))
+            citation = copy.deepcopy(advisory['citations'][0])
+            if citation['image_id'] not in image_ids:
+                return
+            image = self.images[citation['image_id']]
+            if (image.metadata.get('source_sha256') != self.page.raster_sha256
+                    or image.metadata.get('page_index') != 0):
+                return
+            canonical = canonical_citations([citation], [image])[0]['canonical_bbox']
+            if (not all(math.isfinite(v) for v in canonical)
+                    or not 0 <= canonical[0] < canonical[2] <= self.page.width
+                    or not 0 <= canonical[1] < canonical[3] <= self.page.height):
+                return
+            fingerprint = self.text_image_identity(image.image_id)
+        except (ValueError, KeyError, IndexError, TypeError):
+            return
+        record = {'text': advisory['answer'], 'citation': citation, 'canonical_bbox': canonical,
+                  'image_identity': fingerprint, 'question': self.request.question}
+        identity = next((key for key, value in self.text_evidence.items() if value == record), None)
+        if identity is None:
+            if len(self.text_evidence) >= 64:
+                return
+            identity = f'T-{self.text_evidence_nonce}-{len(self.text_evidence) + 1}'
+            self.text_evidence[identity] = record
+        result['text_evidence'] = [{'text_evidence_id': identity, 'text': record['text'],
+            'citation': copy.deepcopy(citation), 'canonical_bbox': list(canonical),
+            'coordinate_frame': 'original_page_pixels',
+            'semantic_status': 'model_proposed; image identity and bounds validated',
+            'identity_guarantee': 'Exact original specialist string; printed correctness is not verified.'}]
+
+    def resolve_text_evidence(self, result):
+        identity = result.get('text_evidence_id')
+        if identity is None:
+            return result
+        record = self.text_evidence.get(identity) if isinstance(identity, str) else None
+        if (not self.text_evidence_enabled or record is None or result.get('status') != 'answered'
+                or str(self.request.unit or '').lower() != 'text'
+                or result.get('unit') != 'text' or result.get('measurement_id') is not None
+                or result.get('count_basis') is not None or 'answer' not in result
+                or record['question'] != self.request.question):
+            raise TextEvidenceRequired(TEXT_EVIDENCE_REPAIR)
+        image_id = record['citation']['image_id']
+        if image_id not in self.images or self.text_image_identity(image_id) != record['image_identity']:
+            raise TextEvidenceRequired(TEXT_EVIDENCE_REPAIR)
+        region = requested_text_region(self.request.question, self.page.width, self.page.height)
+        if region is None:
+            raise TextEvidenceRequired(TEXT_EVIDENCE_REPAIR)
+        def inside(box):
+            # Bound the tolerance to half one 0.01 normalized-coordinate rounding step.
+            tolerance = [self.page.width * .000005, self.page.height * .000005]
+            return all(box[i] >= region[i] - tolerance[i % 2] if i < 2
+                       else box[i] <= region[i] + tolerance[i % 2] for i in range(4))
+        if not inside(record['canonical_bbox']):
+            raise TextEvidenceRequired(TEXT_EVIDENCE_REPAIR)
+        def intersects(box):
+            return max(box[0], region[0]) < min(box[2], region[2]) and max(box[1], region[1]) < min(box[3], region[3])
+        candidates = {(value['text'], tuple(value['canonical_bbox'])) for value in self.text_evidence.values()
+                      if value['question'] == self.request.question and intersects(value['canonical_bbox'])}
+        if len(candidates) != 1:
+            raise TextEvidenceRequired(TEXT_EVIDENCE_REPAIR)
+        if result.get('answer') is not None and result['answer'] != record['text']:
+            raise TextEvidenceRequired(TEXT_EVIDENCE_REPAIR)
+        if result.get('citations') not in ([], [record['citation']]):
+            raise TextEvidenceRequired(TEXT_EVIDENCE_REPAIR)
+        return {**result, 'answer': record['text'], 'citations': [copy.deepcopy(record['citation'])]}
 
     def inspect_batch(self, args, timeout_seconds):
         policy = self.inspection_policy
@@ -847,7 +1050,10 @@ class DrawingAgent:
                 **({"http_status": value["http_status"]} if value.get("http_status") else {}),
             }
             current[key] = row
-            self.record_inspection(value, counting=purpose == "count")
+            self.record_inspection(value, counting=purpose == "count", image_ids=[image.image_id],
+                                   text_reading=purpose != "count")
+            if value.get('text_evidence'):
+                row['text_evidence'] = value['text_evidence']
             if complete:
                 self.inspection_cache[key] = row
                 self.unresolved_inspections.pop(key, None)
@@ -1345,12 +1551,15 @@ class DrawingAgent:
                 if timeout_seconds is not None
                 else self.specialist.answer(value, images, **options)
             )
-        self.record_inspection(result, counting=bool(count_question))
+        self.record_inspection(result, counting=bool(count_question), image_ids=ids,
+                               text_reading=name != 'review_answer' and not count_question
+                               and args.get('purpose', 'inspect') != 'count')
         return {
             "status": result["status"],
             "error_code": result.get("error_code"),
             "advisory": result.get("result"),
             "canonical_citations": result.get("canonical_citations", []),
+            **({'text_evidence': result['text_evidence']} if result.get('text_evidence') else {}),
             "usage": result.get("completion", {}).get("usage", {}),
             **({"count_evidence": self.count_tool_inventory() if self.accuracy_candidate else self.count_inventory()} if self.count_unit else {}),
             "image_ids": ids,
@@ -1360,6 +1569,16 @@ class DrawingAgent:
     def finish(self, result):
         # A rejected/abstained draft cannot leave silent exclusions in later attempts.
         self.count_exclusions = {}
+        result = self.resolve_text_evidence(result)
+        if result.get('status')=='answered' and (
+            str(result.get('unit') or '').strip().lower()=='text'
+            or str(self.request.unit or '').strip().lower()=='text'
+        ) and not isinstance(result.get('answer'),str):
+            raise TextAnswerRequired(
+                'Text answers require the original source transcription as a JSON string. '
+                'Preserve leading zeros and punctuation; do not convert numbers to guessed text. '
+                'Submit a source-supported string or abstain.'
+            )
         raw_presentation = {
             key: result.get(key) for key in ("briefing", "citation_details")
         }
@@ -1367,6 +1586,8 @@ class DrawingAgent:
         result = FinalAnswer.model_validate(
             {**result, "briefing": [], "citation_details": []}
         ).model_dump()
+        if result.get('text_evidence_id') is None:
+            result.pop('text_evidence_id', None)
         if result["status"] == "answered":
             result["unit"] = canonical_count_unit(result["unit"], self.request.unit)
         if not self.accuracy_candidate and result.get("count_basis"):
@@ -1383,9 +1604,7 @@ class DrawingAgent:
                 "mm2",
             }
             if self.request.mode != "direct" and is_area and not measurement_id:
-                raise ValueError(
-                    "Area answers require a successful measurement tool and measurement_id"
-                )
+                raise AreaMeasurementRequired(AREA_MEASUREMENT_REPAIR)
             if measurement_id:
                 measurement = self.measurements.get(measurement_id)
                 if measurement is None:
@@ -1525,7 +1744,8 @@ class DrawingAgent:
                     "question": self.request.question,
                     "source_raster_sha256": self.page.raster_sha256,
                     "tool_trace": self.tool_log,
-                    "gemini_calls": self.calls,
+                    "gemini_calls": [] if self.open_model else self.calls,
+                    **({'open_model_calls':self.calls,'hosted_calls':0} if self.open_model else {}),
                     "images": [i.metadata for i in self.images.values()],
                     "provider_attempts": self.transport.events
                     if isinstance(self.transport, ResilientGeminiTransport)
@@ -1683,9 +1903,12 @@ class DrawingAgent:
                                 ],
                                 "native_text_locator_available": "read_text" in self.allowed,
                                 "native_vector_regions_available": "get_vector_regions" in self.allowed,
+                                **({'text_evidence_finalization': TEXT_EVIDENCE_REPAIR}
+                                   if self.text_evidence_enabled else {}),
                                 "budgets": {
                                     "gemini_turns": 8,
                                     "tool_calls": 12,
+                                    "additional_native_locator_calls": 6 if {"read_text", "get_vector_regions"} & self.allowed else 0,
                                     "crops": self.crop_limit,
                                     "nemotron_calls": self.specialist_limit,
                                     "reviews": 1,
@@ -1742,6 +1965,7 @@ class DrawingAgent:
                 accuracy_candidate=self.accuracy_candidate,
                 native_text=bool(getattr(self.page, "text_lines", ())),
                 native_vectors=bool(getattr(self.page, "vector_regions", ())),
+                text_evidence=self.text_evidence_enabled,
             )
             local_recovery_allowed = (
                 recovery
@@ -1776,10 +2000,10 @@ class DrawingAgent:
                 )
             try:
                 self.observe(
-                    "gemini",
+                    "open_model" if self.open_model else "gemini",
                     "running",
                     phase=phase,
-                    summary="Gemini is examining the available evidence.",
+                    summary="The open model is examining the available evidence." if self.open_model else "Gemini is examining the available evidence.",
                 )
                 response = self.transport.generate(
                     history,
@@ -1808,12 +2032,12 @@ class DrawingAgent:
                     else 3,
                 )
                 candidate = response_candidate(response)
-                self.observe("gemini", "completed", phase=phase)
+                self.observe("open_model" if self.open_model else "gemini", "completed", phase=phase)
             except Exception as exc:
                 # No provider bodies, request headers or secret-bearing exception strings.
                 self.last_failure = failure_info(exc)
                 self.observe(
-                    "gemini",
+                    "open_model" if self.open_model else "gemini",
                     "unavailable",
                     phase=phase,
                     category=self.last_failure.get("category"),
@@ -1897,8 +2121,8 @@ class DrawingAgent:
                             role="user",
                             parts=[
                                 types.Part.from_text(
-                                    text=str(exc)
-                                    if isinstance(exc, DelegationRequired)
+                                    text=AREA_MEASUREMENT_REPAIR if isinstance(exc,AreaMeasurementRequired)
+                                    else str(exc) if isinstance(exc, (DelegationRequired,TextAnswerRequired,TextEvidenceRequired))
                                     else "Invalid answer format or citation. Use submit_answer with valid supplied image IDs and pixel bounds, or abstain."
                                 )
                             ],
@@ -2016,6 +2240,13 @@ class DrawingAgent:
                     if isinstance(exc, DelegationRequired):
                         self.delegation_rejections += 1
                         result["instruction"] = str(exc)
+                    if isinstance(exc,(TextAnswerRequired,TextEvidenceRequired)):
+                        result['instruction']=str(exc)
+                    if isinstance(exc,AreaMeasurementRequired):
+                        result['instruction']=AREA_MEASUREMENT_REPAIR
+                    if function.name=='inspect_regions' and isinstance(exc,ValidationError):
+                        result['error_code']='InspectionBatchValidationError'
+                        result['instruction']=INSPECTION_BATCH_REPAIR
                 self.tool_log.append(
                     {
                         "name": function.name,
@@ -2100,15 +2331,18 @@ class DrawingAgent:
             "canonical_citations": canonical_citations(
                 answer["citations"], list(self.images.values())
             ),
-            "stage": "gemini_question_agent",
+            "stage": "open_model_question_agent" if self.open_model else "gemini_question_agent",
             "mode": self.request.mode,
             "stop_reason": stop,
             "algorithm_used": self.algorithm_delivered,
             "algorithm_executed": self.job is not None,
             "algorithm_registry": self.algorithm_registry,
-            "agent_profile": CANDIDATE if self.accuracy_candidate else QUALIFIED,
+            "agent_profile": OPEN if self.open_model else CANDIDATE if self.accuracy_candidate else QUALIFIED,
             **({"task_scope": self.task_scope} if self.accuracy_candidate else {}),
-            "nemotron_calls": self.nemotron_calls,
+            "nemotron_calls": 0 if self.open_model else self.nemotron_calls,
+            **({'open_specialist_calls':self.nemotron_calls,'open_model_calls':self.calls,'hosted_calls':0,
+                'text_evidence_finalization_enabled':self.text_evidence_enabled,
+                'open_specialist_attempts':self.transport.specialist_events} if self.open_model else {}),
             "delegation": {
                 "required": self.require_specialist,
                 "inspected_image_ids": sorted(self.inspected_images),
@@ -2119,7 +2353,7 @@ class DrawingAgent:
             },
             "reflection_calls": self.reflection_count,
             "tool_trace": self.tool_log,
-            "gemini_calls": self.calls,
+            "gemini_calls": [] if self.open_model else self.calls,
             "images": [i.metadata for i in self.images.values()],
             "seconds": round(time.monotonic() - started, 3),
             "latency_budget": {

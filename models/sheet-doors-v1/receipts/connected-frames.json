@@ -1,0 +1,131 @@
+{
+  "split": "held",
+  "score_rule": "unique exact printed ID + same referenced box IoU >= 0.50; printed duplicate IDs receive no match",
+  "input_predictions_sha256": "c758b139c90bc8d83badf867b7aaabe31dfa7ca295fe21a7046754163844d707",
+  "reference_sha256": "f3c70d971bcebcc5449a955ace165ad019368b7d77865ac03fff7db4ebe67247",
+  "references": 11,
+  "exact_unique_ids": 11,
+  "extra_or_duplicate_ids": 0,
+  "asserted": 9,
+  "matched": 9,
+  "wrong_asserted": 0,
+  "abstained": 2,
+  "all_asserted_axis_within_5deg": 9,
+  "all_asserted_length_within_10pct": 9,
+  "median_relative_width_error": 1.395944084325862e-05,
+  "median_bearing_error_deg": 0.0,
+  "cases": [
+    {
+      "page": "home01",
+      "mark": "D1",
+      "correct_unique_id": true,
+      "proposed": false,
+      "iou": 0.0,
+      "bearing_error_deg": null,
+      "relative_width_error": null,
+      "quality": "ambiguous"
+    },
+    {
+      "page": "home01",
+      "mark": "D2",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99865167,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 7.263409229851803e-06,
+      "quality": "supported_jambs_and_leaf"
+    },
+    {
+      "page": "home01",
+      "mark": "D0",
+      "correct_unique_id": true,
+      "proposed": false,
+      "iou": 0.0,
+      "bearing_error_deg": null,
+      "relative_width_error": null,
+      "quality": "ambiguous"
+    },
+    {
+      "page": "home01",
+      "mark": "D3",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99825928,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 4.837095199272667e-06,
+      "quality": "supported_jambs_and_leaf"
+    },
+    {
+      "page": "home01",
+      "mark": "D4",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99826502,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 6.028917948430745e-06,
+      "quality": "supported_jambs_and_leaf"
+    },
+    {
+      "page": "home01",
+      "mark": "D5",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99776819,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 8.229046777086246e-05,
+      "quality": "supported_jambs_and_leaf"
+    },
+    {
+      "page": "home02",
+      "mark": "D6",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99811792,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 1.3959440840705106e-05,
+      "quality": "supported_jambs_and_leaf"
+    },
+    {
+      "page": "home02",
+      "mark": "D7",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99812785,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 1.395944084325862e-05,
+      "quality": "supported_jambs_and_leaf"
+    },
+    {
+      "page": "home02",
+      "mark": "D8",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99818445,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 1.769687629971095e-05,
+      "quality": "supported_jambs_and_leaf"
+    },
+    {
+      "page": "home02",
+      "mark": "D9",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99869826,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 9.565513594345099e-05,
+      "quality": "supported_jambs_and_leaf"
+    },
+    {
+      "page": "home02",
+      "mark": "D10",
+      "correct_unique_id": true,
+      "proposed": true,
+      "iou": 0.99846291,
+      "bearing_error_deg": 0.0,
+      "relative_width_error": 9.565513594345099e-05,
+      "quality": "supported_jambs_and_leaf"
+    }
+  ],
+  "paid_eur": 0,
+  "independent_human_review": false
+}

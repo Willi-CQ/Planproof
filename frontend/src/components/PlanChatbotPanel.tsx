@@ -13,6 +13,7 @@ import type { AgentResult, Drawing } from "../lib/api";
 import { terminal, type AgentRun, type Region } from "../lib/runs";
 import { RunActivity } from "./RunActivity";
 import { AnswerBriefing } from "./AnswerBriefing";
+import { SceneProof } from "./SceneProof";
 export interface Message {
   run?: AgentRun;
   id: string;
@@ -208,6 +209,7 @@ export function PlanChatbotPanel({
                     onPickRoom={!disabled && onPickRoom ? () => onPickRoom(message.id) : undefined}
                   />
                 )}
+                {message.result && <SceneProof result={message.result} drawing={drawing} />}
                 {message.run && !terminal(message.run) && <RunActivity run={message.run} drawing={drawing} connection={connection}
                   onInspectCandidates={() => onInspectCandidates(message.id)}
                   onFocus={(region) => onFocusWork(message.id, region)} />}
