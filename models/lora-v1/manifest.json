@@ -1,0 +1,75 @@
+{
+  "schema": "planproof-published-lora-v1",
+  "release_tag": "post-junction-research-20261128",
+  "asset_base_url": "https://github.com/Willi-CQ/Planproof/releases/download/post-junction-research-20261128/",
+  "models": [
+    {
+      "id": "owned-router",
+      "base_model": "Qwen/Qwen3-1.7B",
+      "base_revision": "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
+      "asset": "planproof-owned-router-lora-20261118.zip",
+      "bytes": 12877874,
+      "sha256": "36000e04f4c4ff583cee452bccc3f0a6579fcf0530c6487b42f505e42a8cd914",
+      "files": {
+        "adapter_model.safetensors": "3517ac893384bcfe4ae39ac8f14113fcaad8ef654ac5c06fecc7954cc2355b1f",
+        "adapter_config.json": "552ed6a6a56fdb2bc3c2b3177aa3003f0bbae5281cd776a1fa43c0c1129ecbb3",
+        "README.md": "b17e4bfcbae059ea97e979b7d616a28ed229fb7472cda49ee46e3461526fd45e"
+      },
+      "optimizer_steps": 95,
+      "trained_at": "2026-11-18",
+      "source_commit": "8acf96b95194c30e2e4272e8377728f427f8c297",
+      "qualified": false
+    },
+    {
+      "id": "owned-vision",
+      "base_model": "Qwen/Qwen3.5-4B",
+      "base_revision": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
+      "asset": "planproof-owned-vision-lora-20261118.zip",
+      "bytes": 65007223,
+      "sha256": "868d9022500ecfe8d2b552fcbcabd9ee93e0e57fd4f9afa2fd892257626c87fd",
+      "files": {
+        "adapter_model.safetensors": "7c9ecf2196cc7ad30400ba2fe6f6f68bed3f7c4766a86a2710b3efea4d10f9c4",
+        "adapter_config.json": "53c4017f9d0b77c3b99f3ee958bfa3749c603aa634ca78ba53e3537b23f61a05",
+        "README.md": "70df5e43ecf8082f759672c144b9a380748dbf1142eb9d296c257472942ef47e"
+      },
+      "optimizer_steps": 32,
+      "trained_at": "2026-11-18",
+      "source_commit": "8acf96b95194c30e2e4272e8377728f427f8c297",
+      "qualified": false
+    },
+    {
+      "id": "external-router",
+      "base_model": "Qwen/Qwen3-1.7B",
+      "base_revision": "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
+      "asset": "planproof-external-router-lora-20261118.zip",
+      "bytes": 12877894,
+      "sha256": "fbc934b8c21636bce7a0dcd9208512ea7919c4e89c14403397979f9a6165f287",
+      "files": {
+        "adapter_model.safetensors": "339f25e2827b8c6b08af56ec38b29a4a64df30ce7cea64304e3d258566135ac0",
+        "adapter_config.json": "8b941c2c94cf83ef6590559f36fffb8cd1678b1f801f3b9c046b6ca07c816595",
+        "README.md": "bf08cd51fb84d99faddc39f305ff6d6f34252f2f87e816d7104e62502aed58b6"
+      },
+      "optimizer_steps": 32,
+      "trained_at": "2026-11-18",
+      "source_commit": "380ca53eaab84474aa09340674af081702392367",
+      "qualified": false
+    },
+    {
+      "id": "external-vision",
+      "base_model": "Qwen/Qwen3.5-4B",
+      "base_revision": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
+      "asset": "planproof-external-vision-lora-20261118.zip",
+      "bytes": 65007243,
+      "sha256": "defd1b89f448cc3931c32ae6954f664dccec25728827bb30575e72ec24f682d1",
+      "files": {
+        "adapter_model.safetensors": "0f17a4c6a25314ac6aa23243f1232d1801162fa2a3b7854d0935a47f70144434",
+        "adapter_config.json": "53c4017f9d0b77c3b99f3ee958bfa3749c603aa634ca78ba53e3537b23f61a05",
+        "README.md": "b2bcc84bd8be7344f024c77e00e5eab5e465e2a413a1a45cda8efcd6333409eb"
+      },
+      "optimizer_steps": 20,
+      "trained_at": "2026-11-18",
+      "source_commit": "380ca53eaab84474aa09340674af081702392367",
+      "qualified": false
+    }
+  ]
+}

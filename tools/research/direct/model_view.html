@@ -1,0 +1,783 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PlanProof · Modellantworten</title>
+<style>
+* { box-sizing: border-box }
+:root { color-scheme: light; font-family: "Segoe UI", sans-serif; color: #18352c; background: #f3f3ec }
+body { margin: 0 }
+header, nav, .tools { display: flex; align-items: center; gap: .5rem }
+header { justify-content: space-between; flex-wrap: wrap; padding: .65rem clamp(.8rem, 3vw, 3rem); background: #163c34; color: #fff }
+.brand { font-size: 1.15rem; font-weight: 700; letter-spacing: -.04em }
+nav { flex-wrap: wrap }
+button, select { font: inherit; line-height: 1.3; padding: .45rem .7rem; color: #19382e; background: white; border: 1px solid #bac9bf; border-radius: .45rem; cursor: pointer }
+button:hover:enabled, select:hover { background: #eaf0e9 }
+button:disabled { opacity: .55; cursor: default }
+:focus-visible { outline: 3px solid #e68c29; outline-offset: 2px }
+main { max-width: 115rem; margin: 0 auto; padding: clamp(.65rem, 2vw, 2rem); display: grid; grid-template-columns: minmax(18rem, .67fr) minmax(0, 1.5fr); gap: .9rem clamp(1rem, 2vw, 2rem); align-items: start }
+main { grid-template-rows: auto 1fr }
+figure { grid-column: 2; grid-row: 1 / span 2; position: sticky; top: .6rem }
+#proof { grid-column: 1; padding: 0 .3rem; overflow-wrap: anywhere; align-self: start }
+#proof h2 { margin: .3rem 0 .55rem; font: 600 1.05rem 'Segoe UI',sans-serif }
+#proof p { margin: .5rem 0; line-height: 1.45 }
+#proof details { margin: .7rem 0; color: #485e52; font-size: .92rem }
+#proof summary { cursor: pointer; font-weight: 600 }
+#proof ol, #proof ul { padding-inline-start: 1.3rem }
+.source-list { display: flex; flex-wrap: wrap; gap: .4rem; margin: .55rem 0 .85rem }
+.source-list button { text-align: left; font-size: .88rem }
+.source-list b { color: #9a390a; margin-right: .35em }
+.source-list button[aria-pressed=true] { border-color: #9a390a; background: #fff3e8 }
+.source-list button[data-review] b { color: #783971 }
+.source-list button[data-review][aria-pressed=true] { border-color: #783971; background: #fceff8 }
+.room-trace { margin: .95rem 0; padding: .8rem; border: 1px solid #b9cbc2; border-radius: .55rem; background: #fbfcf7 }
+.room-trace button[aria-pressed=true] { border-color: #00675d; background: #dfefe9 }
+.room-choices { display: flex; flex-wrap: wrap; gap: .35rem; margin-bottom: .55rem }
+.room-choices button { padding: .27rem .52rem; font-size: .85rem }
+.trace-key { display: inline-block; width: 1.1em; margin-right: .35em; border-top: .17em solid #00675d; vertical-align: .2em }
+.trace-key.threshold { border-color: #1b5aaa }
+.trace-key.gap { border-top-style: dashed; border-color: #945615 }
+.room-status { font-weight: 650 }
+.cue { color: #485e52; font-size: .92rem }
+.finding { border-left: 3px solid #b8c7b9; padding-left: .75rem; margin-bottom: 1rem }
+.source-title { font-weight: 600; font-size: .88rem }
+.tools { flex-wrap: wrap }
+#layer { display: block; color: #4e6159; font-size: .82rem; padding: .5rem .7rem }
+article { min-width: 0; padding: .55rem .3rem }
+h1 { font: 500 clamp(1.55rem, 2.7vw, 2.85rem)/1.12 Georgia, serif; margin: 0; overflow-wrap: anywhere }
+#context { color: #516158; font-size: .93rem; margin: .65rem 0 0 }
+.label { color: #53695c; font-size: .82rem; margin: 1.6rem 0 .35rem; font-weight: 600 }
+#answer { font-size: clamp(1.06rem, 1.45vw, 1.4rem); line-height: 1.5; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere }
+figure { margin: 0; min-width: 0; background: white; border: 1px solid #c9d2c7; border-radius: .65rem; overflow: hidden }
+figcaption { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .45rem; padding: .48rem .7rem; font-size: .88rem }
+#sheet-title { flex: 1 1 13rem; font-weight: 600 }
+.tools { gap: .25rem }
+.tools button { padding: .25rem .5rem; min-width: 2rem }
+#zoom { min-width: 3rem; text-align: center; font-variant-numeric: tabular-nums }
+#stage { height: clamp(19rem, 77vh, 66rem); overflow: auto; overscroll-behavior: contain; background: #e3e7df }
+.board { width: max-content; height: max-content; min-width: 100%; min-height: 100%; display: grid; place-items: center }
+#canvas { position: relative; background: white; box-shadow: 0 2px 12px #20392a25 }
+#drawing, #overlay { display: block; width: 100%; height: 100% }
+#overlay { position: absolute; inset: 0; pointer-events: none }
+#overlay [data-evidence] { fill: #bf4a0c; fill-opacity: .08; stroke: #b94306; stroke-width: 2.4; vector-effect: non-scaling-stroke; stroke-linejoin: round }
+#overlay polyline { fill: none }
+#overlay [data-review] { stroke: #853478; fill: #853478 }
+#overlay [data-tool] { stroke: #00675d; fill: #00675d }
+#overlay [data-context] { stroke: #37546e; fill: #37546e; stroke-dasharray: 5 3 }
+#overlay text.tool, .source-list button[data-mode=proof] b { color: #00675d; fill: #00675d }
+#overlay text.context { fill: #37546e }
+#overlay [data-selected] { stroke-width: 4 }
+#overlay [data-geometry] { fill: none; stroke: #007368; stroke-width: 2.8 }
+#overlay [data-geometry=area] { fill: #008172; fill-opacity: .13; stroke: #00675d; stroke-dasharray: 5 3 }
+#overlay [data-geometry=outline] { stroke: #597b71; stroke-width: 2; stroke-dasharray: 3 4 }
+#overlay [data-geometry=gap] { stroke: #9a550f; stroke-dasharray: 6 4 }
+#overlay [data-geometry=bridge] { stroke: #a55810; stroke-width: 4; stroke-dasharray: 7 4 }
+#overlay [data-geometry=threshold] { stroke: #1b5aaa; stroke-width: 4 }
+#overlay [data-geometry=threshold][data-provisional] { stroke-dasharray: 5 4; stroke-width: 3 }
+#overlay [data-geometry=door] { stroke: #1b5aaa; stroke-width: 4 }
+#overlay [data-geometry=point] { fill: #163c34; fill-opacity: 1; stroke: white; stroke-width: 2 }
+#overlay [data-geometry=room_proposal] { fill: #288c78; fill-opacity: .20; stroke: #006e61; stroke-width: 3 }
+#overlay [data-geometry=room_proposal][data-provisional] { fill: #78519c; fill-opacity: .12; stroke: #78519c; stroke-dasharray: 6 4 }
+#overlay [data-geometry=scan_wall] { stroke: #006158; stroke-width: 2.8 }
+#overlay [data-geometry=scan_gap] { stroke: #a55810; stroke-dasharray: 5 5 }
+#overlay [data-geometry=room_label] { stroke: #597080; stroke-dasharray: 4 3; stroke-width: 1.5 }
+#overlay [data-geometry=room_anchor] { fill: #18362c; fill-opacity: 1; stroke: white; stroke-width: 2 }
+#overlay [data-geometry=room_origin] { fill: white; fill-opacity: .55; stroke: #597080; stroke-width: 2 }
+#overlay [data-geometry=native_threshold] { stroke: #1b5aaa; stroke-width: 3.4 }
+#overlay [data-geometry=native_wall] { stroke: #006158; stroke-width: 2.8 }
+#overlay [data-geometry=native_gap] { stroke: #a55810; stroke-dasharray: 5 5 }
+#overlay [data-geometry=native_weak] { stroke: #7b7264; stroke-dasharray: 3 5; stroke-width: 1.6 }
+#overlay [data-geometry=opening_band] { fill: #28688d; fill-opacity: .10; stroke: #28688d; stroke-dasharray: 4 4 }
+#overlay [data-geometry=opening_jamb] { fill: #006158; stroke: white; stroke-width: 2 }
+#overlay [data-geometry=opening_jamb_missing] { fill: white; stroke: #a55810; stroke-width: 2 }
+#overlay [data-geometry=opening_unresolved] { stroke: #a55810; stroke-dasharray: 5 5 }
+.opening-review { margin: .65rem 0 }
+.opening-review h3 { margin: 0 0 .3rem; font-size: 1rem }
+.opening-review output { display: block; margin: .35rem 0; color: #304b45; font-size: .87rem }
+#overlay [data-geometry=room_inventory] { fill: #78519c; fill-opacity: .13; stroke: #78519c; stroke-width: 2;
+  pointer-events: visiblePainted; cursor: pointer }
+#overlay [data-geometry=room_inventory]:hover, #overlay [data-geometry=room_inventory][data-selected] { fill-opacity: .30 }
+#overlay [data-geometry=room_review_map] { fill: #228970; fill-opacity: .20; stroke: #006e61; stroke-width: 2;
+  pointer-events: visiblePainted; cursor: pointer }
+#overlay [data-geometry=room_review_map]:hover, #overlay [data-geometry=room_review_map][data-selected] { fill-opacity: .33 }
+#overlay [data-geometry][data-selected] { stroke-width: 5 }
+#overlay text { font-family: 'Segoe UI',sans-serif; font-weight: bold; fill: #883706; stroke: white; stroke-width: 3px; vector-effect: non-scaling-stroke; paint-order: stroke }
+#overlay text.review { fill: #783971 }
+#canvas.selecting { cursor: crosshair }
+#overlay .user-point { fill: #1658a5; stroke: white; stroke-width: 2; vector-effect: non-scaling-stroke }
+@media (max-width: 760px) {
+  main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; gap: .75rem }
+  figure, #proof { grid-column: 1; grid-row: auto; position: static }
+  article { padding: .2rem .15rem }
+  .label { margin-top: .65rem }
+  #stage { height: 58svh; min-height: 14rem }
+  header { gap: .4rem }
+  header button, header select { font-size: .84rem }
+}
+@page { size: A4; margin: 10mm }
+@media print {
+  :root, body { color: black; background: white }
+  header, .tools { display: none }
+  main, article { display: block; padding: 0; max-width: none }
+  h1 { font-size: 17pt }
+  .label { margin: 4mm 0 1mm }
+  #answer { font-size: 12pt }
+  figure { margin-top: 4mm; border: 0; break-inside: avoid }
+  figcaption { padding: 1mm 0 }
+  #stage, .board { display: block; height: auto; min-height: 0; width: 100%; overflow: visible; background: white }
+  #canvas { width: var(--print-width) !important; height: auto !important; margin: auto; box-shadow: none; max-width: 100% }
+  #drawing { height: auto }
+  #overlay { print-color-adjust: exact; -webkit-print-color-adjust: exact }
+  figure { position: static }
+}
+</style>
+</head>
+<body>
+<header><span class="brand">PlanProof</span><nav aria-label="Fragen">
+<button id="prev" aria-label="Vorherige Frage">← Zurück</button>
+<select id="jump" aria-label="Frage auswählen"></select>
+<button id="next" aria-label="Nächste Frage">Weiter →</button>
+</nav></header>
+<main>
+<article aria-live="polite"><h1 id="question"></h1><p id="context" hidden></p>
+<p class="label" id="answer-label">Modellantwort</p><p id="answer"></p></article>
+<figure><figcaption><span id="sheet-title"></span><div class="tools">
+<button id="minus" aria-label="Verkleinern">−</button><span id="zoom"></span>
+<button id="plus" aria-label="Vergrößern">+</button><button id="fit">Ganzes Blatt</button><button id="group">Fundstellen</button>
+<select id="source-layer" aria-label="Markierungen vergleichen"></select>
+</div></figcaption>
+<div id="stage" tabindex="0" aria-label="Zoombare Originalzeichnung"><div class="board"><div id="canvas">
+<img id="drawing" alt="" draggable="false"><svg id="overlay" aria-label="Modellmarkierungen" role="img"></svg>
+</div></div></div><span id="layer" aria-live="polite"></span></figure>
+<section id="proof" aria-label="Begründung und Fundstellen"></section>
+</main>
+<script id="dataset" type="application/json">__DIRECT_DATA__</script>
+<script>
+"use strict";
+const data = JSON.parse(document.getElementById("dataset").textContent);
+const $ = id => document.getElementById(id);
+const questions = data.questions;
+const sheets = new Map(data.sheets.map(sheet => [sheet.id, sheet]));
+const positionKey = "planproof-model-view-" + data.review;
+let index = 0, sheet, zoom = 1, fitScale = 1, activeMarks = [], mode = "model", selected = null, picking = false;
+let roomIndex = 0, roomLayer = "all";
+const selections = new Map();
+for (const q of questions) $("jump").add(new Option("Frage " + q.id.slice(1) + " / " + questions.length, q.id));
+
+function markShape(mark) {
+  const kind = mark.holes?.length ? "path" : mark.polygon ? "polygon" : mark.line ? "polyline" : mark.point ? "circle" : "rect";
+  const node = document.createElementNS("http://www.w3.org/2000/svg", kind);
+  node.dataset.evidence = mark.id;
+  if (mode === "review") node.dataset.review = "";
+  if (mode === "proof") node.dataset.tool = "";
+  if (mode === "context") node.dataset.context = "";
+  if (["room", "rooms", "room-review-map"].includes(mode)) node.dataset.geometry = mark.kind;
+  if (["rooms", "room-review-map"].includes(mode)) {
+    const mapMode = mode;
+    const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
+    title.textContent = mark.text;
+    node.append(title);
+    node.addEventListener("click", () => showMarks(mapMode, mark.id));
+  }
+  if (mark.provisional) node.dataset.provisional = "";
+  if (mark.id === selected) node.dataset.selected = "";
+  if (kind === "rect") {
+    const [left, top, right, bottom] = mark.bbox;
+    for (const [key, value] of Object.entries({x: left, y: top, width: right-left, height: bottom-top}))
+      node.setAttribute(key, value);
+  } else if (kind === "circle") {
+    node.setAttribute("cx", mark.point[0]); node.setAttribute("cy", mark.point[1]);
+    node.setAttribute("r", 5/(zoom*fitScale));
+  } else if (kind === "path") {
+    const rings = [mark.polygon, ...mark.holes];
+    node.setAttribute("d", rings.map(r => "M " + r.map(p => p.join(",")).join(" L ") + " Z").join(" "));
+    node.setAttribute("fill-rule", "evenodd");
+  } else {
+    node.setAttribute("points", (mark.polygon || mark.line).map(point => point.join(",")).join(" "));
+  }
+  return node;
+}
+
+function bounds(mark) {
+  if (mark.bbox) return mark.bbox;
+  const points = mark.polygon || mark.line;
+  const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
+
+function drawLabels() {
+  const scale = fitScale * zoom;
+  if (!(scale > 0)) return;
+  const labels = [];
+  const occupied = [];
+  for (const mark of activeMarks) {
+    if (["room", "rooms", "room-review-map"].includes(mode) && mark.id !== selected) continue;
+    const [x,y] = mark.line?.[0] || bounds(mark);
+    const tag = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    tag.textContent = mark.id;
+    tag.setAttribute("font-size", 14/scale);
+    tag.classList.add(mode === "proof" ? "tool" : mode);
+    const left = Math.max(2, Math.min(x*scale, sheet.width*scale-25));
+    let top = Math.max(15, y*scale-4);
+    while (occupied.some(([a,b]) => Math.abs(a-left)<26 && Math.abs(b-top)<15)) top += 16;
+    occupied.push([left,top]);
+    tag.setAttribute("x",left/scale);
+    tag.setAttribute("y",Math.min(top,sheet.height*scale-2)/scale);
+    labels.push(tag);
+  }
+  $("overlay").replaceChildren(...activeMarks.map(markShape), ...labels);
+  const point = selections.get(questions[index].id);
+  if (point) {
+    const spot = document.createElementNS("http://www.w3.org/2000/svg","circle");
+    spot.classList.add("user-point");
+    spot.setAttribute("cx",point[0]); spot.setAttribute("cy",point[1]); spot.setAttribute("r",6/scale);
+    $("overlay").append(spot);
+  }
+}
+
+function resize() {
+  const stage = $("stage"), canvas = $("canvas");
+  fitScale = Math.min((stage.clientWidth-8)/sheet.width, (stage.clientHeight-8)/sheet.height);
+  canvas.style.width = sheet.width*fitScale*zoom + "px";
+  canvas.style.height = sheet.height*fitScale*zoom + "px";
+  $("zoom").textContent = Math.round(zoom*100) + " %";
+  $("minus").disabled = zoom <= 1;
+  $("plus").disabled = zoom >= 18;
+  drawLabels();
+}
+
+function setZoom(next, point) {
+  const stage = $("stage"), frame = stage.getBoundingClientRect();
+  const before = $("canvas").getBoundingClientRect();
+  const focusX = point ? point[0] : frame.left + stage.clientWidth/2;
+  const focusY = point ? point[1] : frame.top + stage.clientHeight/2;
+  const x = Math.min(1, Math.max(0, (focusX-before.left)/before.width));
+  const y = Math.min(1, Math.max(0, (focusY-before.top)/before.height));
+  zoom = Math.min(18, Math.max(1, next));
+  resize();
+  const after = $("canvas").getBoundingClientRect();
+  stage.scrollBy(after.left + x*after.width - focusX, after.top + y*after.height - focusY);
+}
+
+function focusMarks(marks) {
+  const stage = $("stage");
+  if (!marks.length) { setZoom(1); return; }
+  const boxes = marks.map(bounds);
+  const x = Math.min(...boxes.map(b=>b[0])), y = Math.min(...boxes.map(b=>b[1]));
+  const X = Math.max(...boxes.map(b=>b[2])), Y = Math.max(...boxes.map(b=>b[3]));
+  zoom = Math.max(1, Math.min(18, stage.clientWidth/(Math.max(1,X-x)*fitScale*1.4),
+                             stage.clientHeight/(Math.max(1,Y-y)*fitScale*1.4)));
+  resize();
+  const canvas = $("canvas").getBoundingClientRect(), frame = stage.getBoundingClientRect();
+  stage.scrollBy(canvas.left-frame.left + (x+X)/2*fitScale*zoom - stage.clientWidth/2,
+                 canvas.top-frame.top + (y+Y)/2*fitScale*zoom - stage.clientHeight/2);
+}
+
+function element(tag, content, className) {
+  const node = document.createElement(tag);
+  node.textContent = content;
+  if (className) node.className = className;
+  return node;
+}
+
+function proofMarks(q) {
+  return q.assessment?.marks.filter(m => q.assessment.primary_ids.includes(m.id)) || [];
+}
+
+function contextMarks(q) {
+  if (!q.assessment) return [];
+  return [...q.assessment.marks.filter(m => !q.assessment.primary_ids.includes(m.id)),
+          ...q.marks.filter(m => q.assessment.context_ids.includes(m.id))];
+}
+
+function roomMarks(q) {
+  const trace = q.room_trace?.[roomIndex];
+  const marks = trace?.marks || [];
+  const recognition = trace?.recognition;
+  if (recognition && roomLayer !== "legacy") {
+    const inspection = recognition.opening_checks?.find(check => roomLayer === check.id);
+    if (inspection) return recognition.marks.filter(mark => inspection.mark_ids.includes(mark.id));
+    const anchor = recognition.marks.filter(m => ["room_label", "room_anchor", "room_origin"].includes(m.kind));
+    const candidate = recognition.candidates.find(p => p.mark.id === recognition.selected_id);
+    const alternatives = recognition.candidates.find(p => roomLayer === p.mark.id);
+    const doors = [...marks.filter(m => ["door", "threshold"].includes(m.kind) && !recognition.superseded_doors?.includes(m.id)),
+                   ...recognition.marks.filter(m => m.kind === "native_threshold")];
+    const scan = recognition.marks.filter(m => m.kind.startsWith("scan_"));
+    const native = recognition.marks.filter(m => ["native_wall","native_gap","native_weak"].includes(m.kind));
+    if (alternatives) return [{...alternatives.mark, provisional: true}, ...anchor];
+    if (roomLayer === "native") return [...anchor, ...doors, ...native];
+    if (roomLayer === "wall") return [...anchor, ...scan.filter(m => m.kind === "scan_wall")];
+    const evidence = candidate ? scan : native;
+    if (roomLayer === "opening") return [...anchor, ...doors, ...evidence.filter(m => m.kind.endsWith("_gap"))];
+    return [...(candidate ? [candidate.mark] : []), ...anchor, ...doors, ...evidence];
+  }
+  const kinds = {wall:["wall"], opening:["threshold", "gap", "bridge", "door"],
+    area:["area", "outline", "bridge", "threshold", "door"]}[roomLayer];
+  return kinds ? marks.filter(m => m.kind === "point" || kinds.includes(m.kind)) : marks;
+}
+
+function initialMode(q) {
+  if (q.geometry_only) return "room";
+  if (proofMarks(q).length) return "proof";
+  if (q.assessment && q.assessment.status !== "model")
+    return contextMarks(q).length ? "context" : "original";
+  return q.marks.length ? "model" : "original";
+}
+
+function showMarks(nextMode, id, scroll = false, keepViewport = false) {
+  const q = questions[index];
+  mode = nextMode;
+  selected = id;
+  activeMarks = {model:q.marks, proof:proofMarks(q), context:contextMarks(q),
+                 review:q.review_note?.evidence, room:roomMarks(q), rooms:sheet.room_inventory,
+                 "room-review-map":sheet.room_review_map, original:[]}[mode] || [];
+  const caption = {model:"Orange · ursprüngliche Modellstellen", proof:"Grün · automatischer Beleg im Original",
+    context:"Gestrichelt · Stellen zur Orientierung", review:"Violett · nachträgliche Sichtprüfung am Original",
+    room:"Grün · erkannte Begrenzung | Blau durchgezogen · Türbeleg | Gestrichelt · unsicherer Verlauf",
+    rooms:"Violett · Raumvorschläge des Junction-Modells",
+    "room-review-map":"Grün · ausgewählte Raumvorschläge mit Pixelabgleich",
+    original:"Originalzeichnung"}[mode];
+  const opening = mode === "room" && q.room_trace?.[roomIndex]?.recognition?.opening_checks?.find(check => check.id === roomLayer);
+  const legend = opening ? "Blau · Suchstreifen und Schwelle | Grün · belegter Pfosten | Orange · offen" : caption;
+  $("overlay").setAttribute("aria-label", legend);
+  const readout = document.querySelector(".opening-review output");
+  if (readout) {
+    const parts = opening ? opening.jamb_names.map((name,i) => name + " " + (opening.jambs[i] ? "belegt" : "offen")) : [];
+    if (opening) parts.push({earlier_swing:"Türschwenk aus der Antwortprüfung",
+                             local_swing:"Türschwenk im Ausschnitt belegt"}[opening.door_evidence] || "Türschwenk offen");
+    if (opening?.status === "unresolved" && opening.jambs.every(Boolean) && opening.door_evidence)
+      parts.push("Gemeinsamer Wandanschluss und Lücke bleiben offen");
+    readout.textContent = parts.join(" · ");
+  }
+  $("source-layer").value = mode;
+  const mark = activeMarks.find(m => m.id === id);
+  $("layer").textContent = mark && ["rooms","room-review-map"].includes(mode) ? legend + " · " + mark.text : legend;
+  $("group").disabled = mode === "original" && initialMode(q) === "original";
+  $("group").textContent = mode === initialMode(q) ? "Fundstellen" : "Zur Antwortansicht";
+  document.querySelectorAll("button[data-source]").forEach(b =>
+    b.setAttribute("aria-pressed", String(b.dataset.source === id && b.dataset.mode === mode)));
+  document.querySelectorAll("button[data-room-stage]").forEach(b =>
+    b.setAttribute("aria-pressed", String(mode === "room" && b.dataset.roomStage === roomLayer && !id)));
+  if (keepViewport) drawLabels();
+  else if (!mark && mode === "proof" && q.assessment?.status === "verified")
+    focusMarks([...activeMarks,...q.assessment.marks.filter(m=>m.role==="context")]);
+  else focusMarks(mark ? [mark] : activeMarks);
+  if (scroll && matchMedia("(max-width: 760px)").matches) $("stage").scrollIntoView({block:"center"});
+}
+
+function showRoomTrace(q) {
+  const block = element("section", "", "room-trace");
+  block.setAttribute("aria-label", "Prüfung der Raumgeometrie");
+  block.append(element("h2", "Raumgrenze am Original"));
+  const choices = element("div", "", "room-choices");
+  for (const [i, trace] of q.room_trace.entries()) {
+    const name = trace.label || "Gewählter Planpunkt";
+    const value = q.room_trace.filter(t => t.label === trace.label).length > 1 ? name + " " + (i+1) : name;
+    const button = element("button", value);
+    button.setAttribute("aria-pressed", String(i === roomIndex));
+    button.onclick = () => {
+      roomIndex = i;
+      roomLayer = "all";
+      showProof(q);
+      showMarks("room", null, true);
+    };
+    choices.append(button);
+  }
+  if (q.room_trace.length > 1) block.append(choices);
+  const trace = q.room_trace[roomIndex];
+  if (trace.recognition) {
+    renderRoomRecognition(block, trace);
+    return block;
+  }
+  const heading = {closed:"Geschlossener Konturvorschlag", candidate:"Konturvorschlag mit offenen Stellen",
+    open:"Grenze noch offen", unstable:"Grenze mehrdeutig",
+    unresolved:"Grenze ungeklärt"}[trace.status];
+  block.append(element("p", heading, "room-status"), element("p", trace.observation));
+  const anchor = {selection:"Dein Planpunkt bestimmt, welche Fläche geprüft wird.",
+    drawing_text:"Die Planbeschriftung wählt die Stelle. Die Begrenzung wird aus den Linien gelesen.",
+    model:"Die Modellstelle wählt den Prüfausschnitt. Ihre Zuordnung zum Raum ist ungeprüft."}[trace.origin];
+  block.append(element("p", anchor, "cue"));
+  const geometry = element("div", "", "room-choices");
+  const outline = trace.status === "candidate";
+  const stages = [["all", "Im Plan zeigen", null], ["wall", "Wandstücke", "wall"],
+    ["opening", "Schwellen und Lücken", "threshold"], ["area", outline ? "Konturvorschlag" : "Innenfläche", outline ? "outline" : "area"]];
+  for (const [layer, title, kind] of stages) {
+    if (kind && !trace.marks.some(m => m.kind === kind || (layer === "opening" && ["gap", "bridge", "door"].includes(m.kind)))) continue;
+    const button = element("button", "");
+    if (kind) button.append(element("span", "", "trace-key " + kind));
+    button.append(document.createTextNode(title));
+    button.dataset.roomStage = layer;
+    button.setAttribute("aria-pressed", "false");
+    button.onclick = () => {
+      const keep = mode === "room";
+      roomLayer = layer;
+      showMarks("room", null, true, keep);
+    };
+    geometry.append(button);
+  }
+  block.append(geometry);
+  const details = element("details", "");
+  details.append(element("summary", "Einzelne Prüfpunkte und Kanten"));
+  if (trace.agreement != null) details.append(element("p", (outline ? "Flächenüberlappung bei zwei Lückenlängen · " :
+    "Flächenüberlappung bei zwei Lesestärken · ") +
+    Math.round(100*trace.agreement) + " %", "cue"));
+  const marks = sourceButtons(trace.marks, "room");
+  for (const button of marks.children) {
+    const id = button.dataset.source;
+    button.onclick = () => { roomLayer = "all"; showMarks("room", id, true); };
+  }
+  details.append(marks);
+  block.append(details);
+  return block;
+}
+
+function renderRoomRecognition(block, trace) {
+  const rec = trace.recognition;
+  const best = rec.candidates.find(p => p.mark.id === rec.selected_id);
+  block.append(element("p", best ? "Vorgeschlagene Raumfläche" : "Raumgrenze offen", "room-status"),
+               element("p", rec.reason));
+  if (best) block.append(element("p", best.label, "cue"));
+  if (rec.used_point.some((v,i)=>Math.abs(v-rec.anchor[i])>1))
+    block.append(element("p", rec.marks.some(m=>m.kind==="room_label")
+      ? "Der Prüfpunkt wurde neben der Beschriftung auf freie Fläche gesetzt."
+      : "Der Prüfpunkt wurde neben der ursprünglichen Stelle auf freie Fläche gesetzt.","cue"));
+  const controls = element("div", "", "room-choices");
+  function button(layer, title, focus = false) {
+    const control = element("button", title);
+    control.dataset.roomStage = layer;
+    control.setAttribute("aria-pressed", "false");
+    control.onclick = () => {
+      const keep = mode === "room" && !focus;
+      roomLayer = layer;
+      showMarks("room", null, true, keep);
+    };
+    return control;
+  }
+  controls.append(button("all", "Im Plan zeigen", true));
+  if (rec.marks.some(m => m.kind === "scan_wall")) controls.append(button("wall", "Konturkanten"));
+  if (rec.marks.some(m => m.kind.startsWith("native_"))) controls.append(button("native", "Pixelspur vom Prüfpunkt"));
+  if (rec.marks.some(m => ["scan_gap","native_gap","native_threshold"].includes(m.kind)) ||
+      trace.marks.some(m => ["door", "threshold"].includes(m.kind)))
+    controls.append(button("opening", "Türen und Lücken"));
+  block.append(controls);
+  if (rec.opening_checks?.length) {
+    const review = element("section", "", "opening-review");
+    review.append(element("h3", "Türprüfung"));
+    const confirmed = rec.opening_checks.filter(c => c.status === "confirmed");
+    const unresolved = rec.opening_checks.filter(c => c.status === "unresolved");
+    const addChecks = (parent, checks) => {
+      const choices = element("div", "", "room-choices");
+      for (const check of checks) {
+        const control = button(check.id, check.label, true);
+        control.dataset.openingStatus = check.status;
+        choices.append(control);
+      }
+      parent.append(choices);
+    };
+    if (confirmed.length) addChecks(review, confirmed);
+    if (unresolved.length) {
+      const pending = element("details", "");
+      pending.append(element("summary", `Offene Zuordnungen (${unresolved.length})`));
+      addChecks(pending, unresolved);
+      review.append(pending);
+    }
+    review.append(element("output", ""));
+    block.append(review);
+  }
+  const detail = element("details", "");
+  detail.append(element("summary", "Konturen und Quellen vergleichen"));
+  const alternatives = element("div", "", "room-choices");
+  for (const candidate of rec.candidates) {
+    alternatives.append(button(candidate.mark.id, candidate.label, true));
+    if (candidate.shares_anchors)
+      detail.append(element("p", candidate.label+" umfasst mehrere Prüfpunkte.","cue"));
+  }
+  alternatives.append(button("legacy", "Bisherige Raumprüfung", true));
+  detail.append(alternatives);
+  const frozen = rec.junction?.views?.[0];
+  if (frozen) detail.append(element("p", "Junction-Modellstand · " + frozen.release, "cue"));
+  block.append(detail);
+}
+
+function sourceButtons(marks, sourceMode = "model") {
+  const list = element("div","","source-list");
+  for (const mark of marks) {
+    const button = element("button","");
+    button.append(element("b",mark.id), document.createTextNode(mark.text));
+    button.dataset.source = mark.id;
+    button.dataset.mode = sourceMode;
+    if (sourceMode === "review") button.dataset.review = "";
+    button.title = (sourceMode === "review" ? "Sichtprüfung" : ["room","rooms","room-review-map"].includes(sourceMode) ? mark.text : mark.role) + " im Plan zeigen";
+    button.onclick = () => showMarks(sourceMode,mark.id,true);
+    list.append(button);
+  }
+  return list;
+}
+
+function saveSelection(q, point) {
+  selections.set(q.id, point);
+  try { localStorage.setItem(positionKey+"-point-"+q.id, JSON.stringify(point)); } catch {}
+  picking = false;
+  $("canvas").classList.remove("selecting");
+  showProof(q);
+  drawLabels();
+}
+
+function selectionTools(q) {
+  const tools = element("div","");
+  const pick = element("button","Stelle im Plan auswählen");
+  pick.onclick = () => {
+    picking = true;
+    showMarks(initialMode(q),null,false,true);
+    $("canvas").classList.add("selecting");
+    $("layer").textContent = "Stelle anklicken. Mit der Tastatur den Ausschnitt zentrieren und die Eingabetaste drücken.";
+    $("stage").focus(); $("stage").scrollIntoView({block:"nearest"});
+  };
+  tools.append(pick);
+  const point = selections.get(q.id);
+  if (point) {
+    tools.append(element("p","Deine Auswahl im Original · x "+point[0]+", y "+point[1]+" Pixel","cue"));
+    const download = element("button","Folgefrage mit Auswahl speichern");
+    download.onclick = () => {
+      const context = {selection_text:"Selected point on the full drawing", selection_point_px:point,
+                       sheet_sha256:sheet.sha256, original_size:[sheet.width,sheet.height]};
+      const query = {id:q.id,sheet_id:q.sheet_id,question:q.question,lang:q.lang,context};
+      const url = URL.createObjectURL(new Blob([JSON.stringify(query,null,2)],{type:"application/json"}));
+      const link = document.createElement("a");
+      link.href=url; link.download="PlanProof-"+q.id+"-Auswahl.json"; link.click();
+      setTimeout(() => URL.revokeObjectURL(url),1000);
+    };
+    tools.append(download);
+  }
+  return tools;
+}
+
+function showProof(q) {
+  const proof = $("proof"), info = q.explanation;
+  proof.replaceChildren(element("h2","Begründung am Plan"));
+  let model = proof;
+  if (q.assessment) {
+    const a = q.assessment;
+    const aside = a.status === "model" ? element("details","") : proof;
+    if (aside !== proof) {
+      aside.append(element("summary","Zusätzliche Schriftfunde"));
+      proof.append(aside);
+    }
+    aside.append(element("p",a.reason));
+    if (a.status === "clarify") proof.append(selectionTools(q));
+    const primary = proofMarks(q), context = contextMarks(q);
+    if (primary.length) proof.append(sourceButtons(primary, "proof"));
+    if (context.length) {
+      const details = element("details","");
+      details.append(element("summary","Kontext im Plan"), sourceButtons(context, "context"));
+      aside.append(details);
+    }
+    if (a.marks.length) {
+      const audit = element("details","");
+      audit.append(element("summary","Herkunft der Fundstellen"));
+      for (const mark of a.marks) {
+        const source = {ocr:"OCR-Schriftfund",local_dimension_ocr:"Zeichenlesung im Maßausschnitt",
+          raster_geometry:"Geometrie im Originalraster",local_tesseract_crop:"OCR im Originalausschnitt",
+          dimension_line:"Maßlinie mit Endpunkten"}[mark.origin] || mark.role;
+        audit.append(element("p",mark.id+" · "+source+(mark.model_source_ids?.length
+          ? " · Modellvorschlag "+mark.model_source_ids.join(", ") : "")));
+        if (mark.ocr_lines?.length) audit.append(element("p",mark.ocr_lines.join(" / "),"cue"));
+      }
+      aside.append(audit);
+    }
+    if (a.status !== "model") {
+      model = element("details","");
+      model.append(element("summary","Modellvorschlag und ursprüngliche Fundstellen"),
+                   element("p",q.model_answer));
+      proof.append(model);
+    }
+  }
+  if (q.room_trace?.length) {
+    proof.insertBefore(showRoomTrace(q), proof.firstElementChild.nextSibling);
+  }
+  if (sheet.room_inventory?.length || sheet.room_review_map?.length) {
+    const map = element("details", "");
+    map.append(element("summary", "Raumkarte des gesamten Blatts"));
+    for (const [marks, layer, title] of [[sheet.room_review_map,"room-review-map","Vorschläge mit Pixelabgleich"],
+                                         [sheet.room_inventory,"rooms","Junction-Raumkarte"]]) {
+      if (!marks?.length) continue;
+      const open = element("button", title);
+      open.onclick = () => showMarks(layer, null, true);
+      map.append(open, sourceButtons(marks,layer));
+    }
+    proof.append(map);
+  }
+  if (q.geometry_only) {
+    proof.append(selectionTools(q));
+    return;
+  }
+  if (q.assessment?.status !== "clarify" && q.room_trace?.some(t => t.recognition)) {
+    const choose = element("details", "");
+    choose.append(element("summary", "Anderen Bezugspunkt wählen"), selectionTools(q));
+    proof.append(choose);
+  }
+  if (info.status) model.append(element("p",info.status));
+  const used = new Set();
+  for (const claim of info.claims) {
+    const group = element("div","","finding");
+    if (claim.statement && claim.statement !== q.answer)
+      group.append(element("p",claim.statement));
+    if (claim.observation || claim.basis) group.append(element("p",claim.observation || claim.basis));
+    if (!claim.observation && claim.cue) group.append(element("p",claim.cue,"cue"));
+    const marks = claim.refs.map(id => q.marks.find(m => m.id === id));
+    marks.forEach(m => used.add(m.id));
+    if (marks.length) group.append(sourceButtons(marks));
+    else group.append(element("p","Dieser Aussage ist keine Bildstelle zugeordnet.","cue"));
+    model.append(group);
+  }
+  const extras = q.marks.filter(m => !used.has(m.id));
+  if (extras.length) model.append(element("p","Modellstellen ohne Zuordnung zu einer Einzelaussage"),sourceButtons(extras));
+  if (info.calculation) {
+    const list = element("ol","");
+    for (const step of info.calculation.steps) list.append(element("li",step));
+    model.append(element("h2","Rechnung aus den Modellmaßen"),element("p",info.calculation.assumption,"cue"),list);
+  }
+  if (q.review_note) {
+    const details = element("details","");
+    const compare = element("button","Sichtprüfung im Plan zeigen");
+    compare.onclick = () => showMarks("review",null,true);
+    details.append(element("summary","Sichtprüfung am Original"),element("p",q.review_note.observation));
+    if (q.review_note.model_comparison) details.append(element("p",q.review_note.model_comparison));
+    details.append(compare,sourceButtons(q.review_note.evidence,"review"));
+    proof.append(details);
+  }
+  if (info.issues.length) {
+    const details = element("details",""), list = element("ul","");
+    for (const issue of info.issues) list.append(element("li",issue));
+    details.append(element("summary","Grenzen des Belegs"),list);
+    model.append(details);
+  }
+  if (q.raw_output) {
+    const details = element("details","");
+    details.append(element("summary","Unverarbeitete Ausgabe"),element("p",q.raw_output));
+    proof.append(details);
+  }
+}
+
+function showQuestion(i) {
+  if (i < 0 || i >= questions.length) return;
+  index = i;
+  const q = questions[index], nextSheet = sheets.get(q.sheet_id);
+  roomIndex = 0;
+  roomLayer = "all";
+  picking = false;
+  $("canvas").classList.remove("selecting");
+  if ((q.assessment?.status === "clarify" || q.geometry_only || q.room_trace?.some(t => t.recognition))
+      && !selections.has(q.id)) {
+    try {
+      const p = JSON.parse(localStorage.getItem(positionKey+"-point-"+q.id));
+      if (Array.isArray(p) && p.length===2 && p.every(Number.isInteger) && p[0]>=0 && p[1]>=0
+          && p[0]<nextSheet.width && p[1]<nextSheet.height) selections.set(q.id,p);
+    } catch {}
+  }
+  if (sheet !== nextSheet) {
+    sheet = nextSheet;
+    $("drawing").src = sheet.image;
+    $("drawing").alt = sheet.title;
+    $("sheet-title").textContent = sheet.title;
+    $("canvas").style.setProperty("--print-width", Math.min(190, 188*sheet.width/sheet.height) + "mm");
+  }
+  $("question").lang = q.lang;
+  $("question").textContent = q.question;
+  $("answer").textContent = q.answer;
+  $("answer-label").textContent = q.answer_label || "Modellantwort";
+  $("context").textContent = q.context?.selection_text || "";
+  $("context").hidden = !$("context").textContent;
+  $("overlay").setAttribute("viewBox", [0, 0, sheet.width, sheet.height].join(" "));
+  const choices = [["original","Ohne Markierungen"]];
+  if (proofMarks(q).length) choices.push(["proof","Belege"]);
+  if (q.room_trace?.length) choices.push(["room","Raumgeometrie"]);
+  if (sheet.room_review_map?.length) choices.push(["room-review-map","Vorschläge mit Pixelabgleich"]);
+  if (sheet.room_inventory?.length) choices.push(["rooms","Junction-Raumkarte"]);
+  if (contextMarks(q).length) choices.push(["context","Kontext"]);
+  if (q.marks.length) choices.push(["model","Modellstellen"]);
+  if (q.review_note) choices.push(["review","Sichtprüfung"]);
+  $("source-layer").replaceChildren(...choices.map(([value,title]) => new Option(title,value)));
+  showProof(q);
+  $("jump").value = q.id;
+  $("prev").disabled = index === 0;
+  $("next").disabled = index === questions.length-1;
+  zoom = 1;
+  resize();
+  showMarks(initialMode(q),null);
+}
+
+function go(i) {
+  if (i === index || i < 0 || i >= questions.length) return;
+  showQuestion(i);
+  try { localStorage.setItem(positionKey, questions[i].id); } catch {}
+  location.replace("#" + questions[i].id);
+  window.scrollTo(0, 0);
+}
+function questionIndex(id) { return questions.findIndex(q => q.id === id); }
+$("jump").onchange = e => go(questionIndex(e.target.value));
+$("prev").onclick = () => go(index-1);
+$("next").onclick = () => go(index+1);
+$("plus").onclick = () => setZoom(zoom*1.6);
+$("minus").onclick = () => setZoom(zoom/1.6);
+$("fit").onclick = () => setZoom(1);
+$("group").onclick = () => {
+  roomLayer = "all";
+  showMarks(initialMode(questions[index]),null);
+};
+$("source-layer").onchange = e => showMarks(e.target.value,null,false,true);
+$("drawing").ondblclick = e => setZoom(zoom*2, [e.clientX, e.clientY]);
+function choosePoint(x, y) {
+  const frame = $("drawing").getBoundingClientRect();
+  const px = Math.floor((x-frame.left)*sheet.width/frame.width);
+  const py = Math.floor((y-frame.top)*sheet.height/frame.height);
+  if (px>=0 && py>=0 && px<sheet.width && py<sheet.height) saveSelection(questions[index],[px,py]);
+}
+$("drawing").onclick = e => {if (picking) choosePoint(e.clientX,e.clientY);};
+$("stage").onkeydown = e => {
+  if (picking && e.key === "Enter") {
+    e.preventDefault();
+    const rect = $("stage").getBoundingClientRect(); choosePoint(rect.left+rect.width/2,rect.top+rect.height/2);
+  }
+};
+document.addEventListener("keydown", e => {
+  if (e.target.closest("select,input,textarea") || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.target.closest("#stage") && zoom > 1) return;
+  if (["ArrowLeft", "ArrowRight"].includes(e.key)) {
+    e.preventDefault();
+    go(index + (e.key === "ArrowRight" ? 1 : -1));
+  }
+});
+let touchStart;
+const main = document.querySelector("main");
+main.addEventListener("touchstart", e => {
+  touchStart = e.touches.length === 1 && !e.target.closest("button") && !(zoom > 1 && e.target.closest("#stage"))
+    ? [e.touches[0].clientX, e.touches[0].clientY] : null;
+}, {passive: true});
+main.addEventListener("touchend", e => {
+  if (!touchStart) return;
+  const touch = e.changedTouches[0], dx = touch.clientX-touchStart[0], dy = touch.clientY-touchStart[1];
+  touchStart = null;
+  if (Math.abs(dx) > 75 && Math.abs(dx) > 2.4*Math.abs(dy)) go(index + (dx < 0 ? 1 : -1));
+}, {passive: true});
+main.addEventListener("touchcancel", () => { touchStart = null; });
+let start = questionIndex(location.hash.slice(1));
+if (start < 0) {
+  try {
+    start = questionIndex(localStorage.getItem(positionKey));
+    if (start < 0) {
+      const old = JSON.parse(localStorage.getItem("planproof-direct-" + data.review));
+      if (Number.isInteger(old?.index) && old.index < questions.length) start = old.index;
+    }
+  } catch {}
+}
+showQuestion(Math.max(0, start));
+if (new URLSearchParams(location.search).get("ansicht") === "raum" && questions[index].room_trace?.length)
+  showMarks("room", null);
+new ResizeObserver(resize).observe($("stage"));
+window.addEventListener("hashchange", () => {
+  const i = questionIndex(location.hash.slice(1));
+  if (i >= 0 && i !== index) showQuestion(i);
+});
+</script></body></html>
